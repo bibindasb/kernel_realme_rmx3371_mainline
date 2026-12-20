@@ -1,0 +1,10 @@
+[Unit]
+Description=SDX55M Modem Health Classifier (distinguishes dead modem from missing SIM)
+After=ModemManager.service
+
+[Service]
+Type=oneshot
+SyslogIdentifier=sdx55-modem-health
+# Exit codes 1..4 represent classified degraded/dead states, not service crash.
+SuccessExitStatus=0 1 2 3 4
+ExecStart=/usr/local/bin/sdx55-modem-health --write-state

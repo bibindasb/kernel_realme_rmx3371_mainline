@@ -1,0 +1,12 @@
+# SDX55M PCIe runtime-PM policy lock
+#
+# When the SDX55M modem finishes Sahara firmware loading and transitions to
+# Mission Mode, drivers/bus/mhi/host/pci_generic.c (mhi_pci_status_cb) executes
+# pm_runtime_allow(&pdev->dev), resetting 0002:01:00.0 power/control to "auto".
+#
+# This event-driven rule catches the Mission Mode transition immediately after
+# pm_runtime_allow() executes, locking power/control back to "on" without any
+# fixed sleep or boot race.
+ACTION=="change", SUBSYSTEM=="mhi", KERNEL=="mhi[0-9]*", ENV{EXEC_ENV}=="MISSION MODE", ATTR{../power/control}="on"
+ACTION=="add", SUBSYSTEM=="mhi", KERNEL=="mhi*_IP_HW0", ATTR{../../power/control}="on"
+ACTION=="add|bind", SUBSYSTEM=="net", KERNEL=="mhi_hwip*", ATTR{../../../power/control}="on"

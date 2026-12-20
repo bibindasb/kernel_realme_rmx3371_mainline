@@ -1,0 +1,349 @@
+#!/usr/bin/env python3
+"""SDX55M modem health classifier for userspace.
+
+Distinguishes a dead PCIe/MHI modem (Device died / Recovery failed) from a
+missing SIM card so userspace does not mistake an unrecoverable hardware/link
+drop for a missing SIM. Logs and stores only non-identifying state fields.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+MODEM_PCI_ADDR = "0002:01:00.0"
+ROOTPORT_PCI_ADDR = "0002:00:00.0"
+
+# Only match sanitized diagnostic markers; never capture IMEI/IMSI/ICCID/cell IDs.
+KERNEL_EVENT_PATTERNS = [
+    ("device_died", re.compile(r"mhi-pci-generic 0002:01:00\.0: Device died")),
+    ("recovery_failed", re.compile(r"mhi-pci-generic 0002:01:00\.0: Recovery failed: (-?\d+)")),
+    ("m0_timeout", re.compile(r"mhi mhi0: Did not enter M0 state")),
+    ("fw_crashed", re.compile(r"mhi-pci-generic 0002:01:00\.0: firmware crashed")),
+    ("error_fatal", re.compile(r"mhi.*Error Fatal Detect \(([^)]+)\)")),
+    ("mission_mode", re.compile(r"mhi mhi0: Received EE event: MISSION MODE")),
+    ("recovery_ok", re.compile(r"mhi-pci-generic 0002:01:00\.0: Recovery completed")),
+]
+
+
+def read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+
+
+def read_uptime_seconds(proc_uptime: Path = Path("/proc/uptime")) -> float:
+    txt = read_text(proc_uptime)
+    if not txt:
+        return 0.0
+    try:
+        return float(txt.split()[0])
+    except (IndexError, ValueError):
+        return 0.0
+
+
+def inspect_sysfs(sysfs_root: Path) -> dict:
+    pci_dev = sysfs_root / "bus/pci/devices" / MODEM_PCI_ADDR
+    rp_dev = sysfs_root / "bus/pci/devices" / ROOTPORT_PCI_ADDR
+    mhi_dev = sysfs_root / "bus/mhi/devices/mhi0"
+    mhi_ipcr = sysfs_root / "bus/mhi/devices/mhi0_IPCR"
+    mhi_iphw = sysfs_root / "bus/mhi/devices/mhi0_IP_HW0"
+    net_hwip = sysfs_root / "class/net/mhi_hwip0"
+
+    return {
+        "pci_present": pci_dev.exists(),
+        "pci_vendor": read_text(pci_dev / "vendor"),
+        "pci_device": read_text(pci_dev / "device"),
+        "pm_control": read_text(pci_dev / "power/control"),
+        "pm_runtime_status": read_text(pci_dev / "power/runtime_status"),
+        "mhi_recovery_state": read_text(pci_dev / "mhi_recovery_state"),
+        "mhi_last_error": read_text(pci_dev / "mhi_last_error"),
+        "rp_link_speed": read_text(rp_dev / "current_link_speed"),
+        "rp_link_width": read_text(rp_dev / "current_link_width"),
+        "mhi0_present": mhi_dev.exists(),
+        "mhi_channels_present": mhi_ipcr.exists() or mhi_iphw.exists() or net_hwip.exists(),
+        "net_hwip_present": net_hwip.exists(),
+    }
+
+
+def scan_kernel_events(dmesg_file: Path | None = None) -> dict:
+    lines: list[str] = []
+    if dmesg_file is not None:
+        txt = read_text(dmesg_file)
+        if txt:
+            lines = txt.splitlines()
+    else:
+        try:
+            res = subprocess.run(
+                ["journalctl", "-k", "-b", "0", "--no-pager", "-o", "short-iso"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if res.returncode == 0:
+                lines = res.stdout.splitlines()
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    last_event = None
+    last_recovery_err = None
+    last_error_source = None
+    active_failure = False
+
+    for line in lines:
+        for name, pat in KERNEL_EVENT_PATTERNS:
+            m = pat.search(line)
+            if not m:
+                continue
+            last_event = name
+            if name in ("device_died", "recovery_failed", "m0_timeout", "fw_crashed"):
+                active_failure = True
+                if name == "recovery_failed":
+                    last_recovery_err = int(m.group(1))
+            elif name == "error_fatal":
+                last_error_source = m.group(1)
+            elif name in ("mission_mode", "recovery_ok"):
+                active_failure = False
+                last_recovery_err = None
+
+    return {
+        "last_kernel_event": last_event,
+        "kernel_active_failure": active_failure,
+        "kernel_recovery_err": last_recovery_err,
+        "kernel_error_source": last_error_source,
+    }
+
+
+def query_modemmanager(mmcli_list_json: Path | None = None,
+                       mmcli_modem_json: Path | None = None) -> dict:
+    info = {
+        "mm_available": False,
+        "mm_modem_present": False,
+        "mm_state": None,
+        "mm_failed_reason": None,
+        "mm_power_state": None,
+        "mm_sim_linked": None,
+    }
+
+    modem_paths: list[str] = []
+    if mmcli_list_json is not None:
+        raw = read_text(mmcli_list_json)
+        if raw:
+            info["mm_available"] = True
+            data = json.loads(raw)
+            modem_paths = data.get("modem-list", []) or []
+    else:
+        try:
+            res = subprocess.run(
+                ["mmcli", "-L", "-J"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if res.returncode == 0:
+                info["mm_available"] = True
+                data = json.loads(res.stdout)
+                modem_paths = data.get("modem-list", []) or []
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+            return info
+
+    if not modem_paths and mmcli_modem_json is None:
+        return info
+
+    modem_data = None
+    if mmcli_modem_json is not None:
+        raw_m = read_text(mmcli_modem_json)
+        if raw_m:
+            modem_data = json.loads(raw_m)
+    else:
+        target = modem_paths[0]
+        try:
+            res = subprocess.run(
+                ["mmcli", "-m", target, "-J"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if res.returncode == 0:
+                modem_data = json.loads(res.stdout)
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+            return info
+
+    if not isinstance(modem_data, dict):
+        return info
+
+    generic = modem_data.get("modem", {}).get("generic", {})
+    if not generic:
+        return info
+
+    info["mm_modem_present"] = True
+    info["mm_state"] = generic.get("state")
+    info["mm_failed_reason"] = generic.get("state-failed-reason")
+    info["mm_power_state"] = generic.get("power-state")
+    sim_val = generic.get("sim")
+    info["mm_sim_linked"] = bool(sim_val and sim_val != "--")
+    return info
+
+
+def classify_health(sysfs_info: dict, kernel_info: dict, mm_info: dict,
+                    uptime_s: float) -> tuple[str, int, str]:
+    rec_state = sysfs_info.get("mhi_recovery_state") or ""
+    pci_ok = sysfs_info["pci_present"]
+    mhi_ok = sysfs_info["mhi0_present"]
+    chans_ok = sysfs_info["mhi_channels_present"]
+    mm_present = mm_info["mm_modem_present"]
+    mm_state = mm_info["mm_state"]
+    mm_reason = mm_info["mm_failed_reason"]
+    pm_ctl = sysfs_info.get("pm_control") or "unknown"
+    pm_stat = sysfs_info.get("pm_runtime_status") or "unknown"
+
+    if rec_state.startswith("failed") or (
+        kernel_info["kernel_active_failure"] and not chans_ok
+    ):
+        err_detail = rec_state or f"kernel:{kernel_info['last_kernel_event']}"
+        return (
+            "MODEM_DEAD",
+            2,
+            f"MODEM_DEAD: SDX55M modem PCIe/MHI link died and software recovery failed ({err_detail}; reboot required; NOT a missing SIM)",
+        )
+
+    if not pci_ok or not mhi_ok:
+        return (
+            "MODEM_DEAD",
+            2,
+            "MODEM_DEAD: SDX55M PCIe/MHI controller device absent (hardware/link failure; NOT a missing SIM)",
+        )
+
+    if not chans_ok and not mm_present:
+        if uptime_s > 60.0 or rec_state == "recovering":
+            return (
+                "MODEM_DEAD",
+                2,
+                "MODEM_DEAD: MHI channels absent and ModemManager sees no modem (link/firmware failure; NOT a missing SIM)",
+            )
+        return (
+            "MODEM_INIT",
+            1,
+            "MODEM_INIT: SDX55M modem is booting / waiting for Mission Mode",
+        )
+
+    if mm_present and mm_state == "failed":
+        if mm_reason in ("sim-missing", "sim-error", "esim-no-profiles"):
+            return (
+                "SIM_MISSING",
+                3,
+                f"SIM_MISSING: SDX55M modem is alive in Mission Mode, but SIM card is missing or unreadable (state-failed-reason={mm_reason})",
+            )
+        return (
+            "MODEM_FAILED",
+            4,
+            f"MODEM_FAILED: SDX55M modem is alive in Mission Mode, ModemManager state=failed (reason={mm_reason})",
+        )
+
+    if not mm_present:
+        return (
+            "MODEM_INIT",
+            1,
+            "MODEM_INIT: MHI channels present; waiting for ModemManager registration",
+        )
+
+    return (
+        "MODEM_HEALTHY",
+        0,
+        f"MODEM_HEALTHY: SDX55M modem alive in Mission Mode (MM state={mm_state}, runtime_pm={pm_ctl}/{pm_stat})",
+    )
+
+
+def atomic_write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def write_state_files(report: dict, run_dir: Path) -> None:
+    state_lines = [
+        f"STATE={report['state']}",
+        f"EXIT_CODE={report['exit_code']}",
+        f"SUMMARY={report['summary']}",
+        f"PCI_PRESENT={int(report['sysfs']['pci_present'])}",
+        f"MHI0_PRESENT={int(report['sysfs']['mhi0_present'])}",
+        f"MHI_CHANNELS_PRESENT={int(report['sysfs']['mhi_channels_present'])}",
+        f"MHI_RECOVERY_STATE={report['sysfs']['mhi_recovery_state'] or 'unknown'}",
+        f"MM_MODEM_PRESENT={int(report['mm']['mm_modem_present'])}",
+        f"MM_STATE={report['mm']['mm_state'] or 'none'}",
+        f"MM_FAILED_REASON={report['mm']['mm_failed_reason'] or 'none'}",
+        f"RUNTIME_PM={report['sysfs']['pm_control'] or 'unknown'}/{report['sysfs']['pm_runtime_status'] or 'unknown'}",
+    ]
+    atomic_write(run_dir / "sdx55-modem-health.state", "\n".join(state_lines) + "\n")
+    atomic_write(run_dir / "sdx55-modem-health.json", json.dumps(report, indent=2) + "\n")
+
+    dead_marker = run_dir / "sdx55-modem-dead"
+    if report["state"] == "MODEM_DEAD":
+        atomic_write(dead_marker, report["summary"] + "\n")
+    elif dead_marker.exists():
+        try:
+            dead_marker.unlink()
+        except OSError:
+            pass
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="SDX55M modem health reporter")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output")
+    parser.add_argument("--write-state", action="store_true",
+                        help="Write state files under /run (or --run-dir)")
+    parser.add_argument("--run-dir", type=Path, default=Path("/run"))
+    parser.add_argument("--sysfs-root", type=Path, default=Path("/sys"))
+    parser.add_argument("--dmesg-file", type=Path, default=None)
+    parser.add_argument("--mmcli-list-json", type=Path, default=None)
+    parser.add_argument("--mmcli-modem-json", type=Path, default=None)
+    parser.add_argument("--uptime-seconds", type=float, default=None)
+    args = parser.parse_args()
+
+    uptime_s = args.uptime_seconds if args.uptime_seconds is not None else read_uptime_seconds()
+    sysfs_info = inspect_sysfs(args.sysfs_root)
+    kernel_info = scan_kernel_events(args.dmesg_file)
+    mm_info = query_modemmanager(args.mmcli_list_json, args.mmcli_modem_json)
+    state, code, summary = classify_health(sysfs_info, kernel_info, mm_info, uptime_s)
+
+    report = {
+        "state": state,
+        "exit_code": code,
+        "summary": summary,
+        "uptime_seconds": round(uptime_s, 1),
+        "sysfs": sysfs_info,
+        "kernel": kernel_info,
+        "mm": mm_info,
+    }
+
+    if args.write_state:
+        write_state_files(report, args.run_dir)
+
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(summary)
+
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

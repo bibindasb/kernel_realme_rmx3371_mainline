@@ -1,0 +1,43 @@
+From: Antigravity Assistant <antigravity@deepmind.google.com>
+Subject: [PATCH] manager: preserve modem connections during system suspend
+
+NetworkManager deactivates active devices prior to entering system sleep.
+For cellular modems, tearing down the active bearer forces reconnect on
+resume, which changes IP addresses and breaks existing connections.
+
+ModemManager maintains modem sleep state while keeping network bearers
+registered with the carrier. By retaining modem devices across system
+suspend, the IP address and connection remain stable.
+
+Reference: implementation behavior described by Timo / darknagel in
+oneplus-instantnoodlep-nura-unofficial (pmaports 0103).
+
+--- a/src/core/nm-manager.c
++++ b/src/core/nm-manager.c
+@@ -7268,6 +7268,12 @@ sleep_devices_clear(NMManager *self)
+     sleep_devices_check_empty(self);
+ }
+ 
++static gboolean
++device_keeps_link_over_sleep(NMDevice *device)
++{
++    return nm_device_get_device_type(device) == NM_DEVICE_TYPE_MODEM;
++}
++
+ static void
+ device_sleep_cb(NMDevice *device, GParamSpec *pspec, NMManager *self)
+ {
+@@ -7348,6 +7354,13 @@ do_sleep_wake(NMManager *self, gboolean sleeping_changed)
+                 if (suspending)
+                     continue;
+             }
++            if (suspending && device_keeps_link_over_sleep(device)) {
++                _LOGD(LOGD_SUSPEND,
++                      "sleep: modem device %s retains active connection across suspend, skipping",
++                      nm_device_get_ip_iface(device));
++                continue;
++            }
++
+             /* Wake-on-LAN devices will be taken down post-suspend rather than pre- */
+             if (suspending && device_is_wake_on_lan(priv->platform, device)) {
+                 _LOGD(LOGD_SUSPEND,

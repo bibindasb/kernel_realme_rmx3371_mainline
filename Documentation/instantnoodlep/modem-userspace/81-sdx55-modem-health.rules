@@ -1,0 +1,8 @@
+# SDX55M modem health / failure notification rules
+#
+# Distinguish an unrecoverable PCIe/MHI modem failure ("Device died" /
+# "Recovery failed") from a missing SIM card by running sdx55-modem-health.service
+# whenever MHI recovery fails or the MHI controller transitions to DISABLE or
+# MISSION MODE.
+ACTION=="change", SUBSYSTEM=="pci", KERNEL=="0002:01:00.0", ENV{MHI_RECOVERY}=="FAILED|RECOVERED", TAG+="systemd", ENV{SYSTEMD_WANTS}+="sdx55-modem-health.service"
+ACTION=="change", SUBSYSTEM=="mhi", KERNEL=="mhi[0-9]*", ENV{EXEC_ENV}=="DISABLE|MISSION MODE", TAG+="systemd", ENV{SYSTEMD_WANTS}+="sdx55-modem-health.service"

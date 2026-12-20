@@ -1,0 +1,31 @@
+From: Gregor Dschung <gregor@sprintcx.de>
+Subject: [PATCH] broadband-modem-qmi: filter data port reset to net subsystem
+
+When ModemManager initializes or recreates a modem object (such as
+during SIM hot-swap handling or resume without a SIM), reset_ports()
+gathers all data ports of type MM_PORT_TYPE_NET to reset them.
+Passing MM_PORT_SUBSYS_UNKNOWN causes explicitly ignored ports (such as
+mhi_swip0 on Qualcomm SDX55), which are tracked with an unknown subsystem,
+to be included in the reset list. The qcom-soc plugin asserts that data
+ports belong to MM_PORT_SUBSYS_NET, triggering an assertion failure and
+aborting ModemManager.
+
+Restrict port lookup in reset_ports() to MM_PORT_SUBSYS_NET so that only
+genuine net-subsystem ports are processed.
+
+Based on behavior described in the Nura reference port by Timo (darknagel).
+---
+ src/mm-broadband-modem-qmi.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/src/mm-broadband-modem-qmi.c
++++ b/src/mm-broadband-modem-qmi.c
+@@ -14574,7 +14574,7 @@ reset_ports (MMBroadbandModemQmi *self,
+     g_task_set_task_data (task, ctx, (GDestroyNotify)reset_ports_context_free);
+ 
+     ctx->ports = mm_base_modem_find_ports (MM_BASE_MODEM (self),
+-                                           MM_PORT_SUBSYS_UNKNOWN,
++                                           MM_PORT_SUBSYS_NET,
+                                            MM_PORT_TYPE_NET);
+ 
+     reset_next_port (task);

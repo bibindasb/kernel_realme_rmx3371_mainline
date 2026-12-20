@@ -1,0 +1,59 @@
+From: Gregor Sprint <gregor@sprintcx.de>
+Subject: [PATCH] manager: preserve Wi-Fi with Wake-on-WLAN across system sleep
+
+NetworkManager treats Wi-Fi with Wake-on-WLAN configured similarly to
+standard Wake-on-LAN: it allows the device to remain up during suspend,
+but deactivates the interface immediately upon resume to re-verify
+connectivity. When waking the device via a magic packet, taking the Wi-Fi
+interface down tears down the active connection, causes re-association,
+and assigns a new MAC address.
+
+Because the firmware maintains association throughout system sleep,
+preserve Wi-Fi devices with Wake-on-WLAN enabled across resume.
+
+Reference: implementation behavior described by Timo / darknagel in
+oneplus-instantnoodlep-nura-unofficial (pmaports 0107).
+
+--- a/src/core/nm-manager.c
++++ b/src/core/nm-manager.c
+@@ -7269,9 +7269,16 @@ sleep_devices_clear(NMManager *self)
+ }
+ 
+ static gboolean
+-device_keeps_link_over_sleep(NMDevice *device)
++device_keeps_link_over_sleep(NMPlatform *platform, NMDevice *device)
+ {
+-    return nm_device_get_device_type(device) == NM_DEVICE_TYPE_MODEM;
++    switch (nm_device_get_device_type(device)) {
++    case NM_DEVICE_TYPE_MODEM:
++        return TRUE;
++    case NM_DEVICE_TYPE_WIFI:
++        return device_is_wake_on_lan(platform, device);
++    default:
++        return FALSE;
++    }
+ }
+ 
+ static void
+@@ -7354,9 +7361,9 @@ do_sleep_wake(NMManager *self, gboolean sleeping_changed)
+                 if (suspending)
+                     continue;
+             }
+-            if (suspending && device_keeps_link_over_sleep(device)) {
++            if (suspending && device_keeps_link_over_sleep(priv->platform, device)) {
+                 _LOGD(LOGD_SUSPEND,
+-                      "sleep: modem device %s retains active connection across suspend, skipping",
++                      "sleep: device %s retains active connection across suspend, skipping",
+                       nm_device_get_ip_iface(device));
+                 continue;
+             }
+@@ -7386,7 +7393,8 @@ do_sleep_wake(NMManager *self, gboolean sleeping_changed)
+                 /* Belatedly take down Wake-on-LAN devices; ideally we wouldn't have to do this
+                  * but for now it's the only way to make sure we re-check their connectivity.
+                  */
+-                if (device_is_wake_on_lan(priv->platform, device))
++                if (device_is_wake_on_lan(priv->platform, device)
++                    && !device_keeps_link_over_sleep(priv->platform, device))
+                     nm_device_set_unmanaged_by_flags(device,
+                                                      NM_UNMANAGED_MANAGER_DISABLED,
+                                                      NM_UNMAN_FLAG_OP_SET_UNMANAGED,
