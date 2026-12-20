@@ -382,8 +382,9 @@ static int oneplus_sensor_devinfo_probe(struct platform_device *pdev)
 			dev_warn(dev, "%pOFn: invalid sensor type %u\n", np, type);
 	}
 
-	dev_dbg(dev, "filled SMEM item (%u sources per sensor, %u algorithms)\n",
-		di.n_sources, di.n_algorithms);
+	/* RMX3371 bring-up: always log, the SLPI sensors depend on this item */
+	dev_info(dev, "filled SMEM item %d, %zu bytes (%u sources per sensor, %u algorithms)\n",
+		 SMEM_SENSOR, size, di.n_sources, di.n_algorithms);
 
 	return 0;
 }

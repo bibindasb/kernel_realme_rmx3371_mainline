@@ -72,6 +72,18 @@ config QCOM_OCMEM
 	  requirements. This is typically used by the GPU, camera/video, and
 	  audio components on some Snapdragon SoCs.
 
+config QCOM_EXT_MDM_PON
+	tristate "External Qualcomm modem power-on sequence"
+	depends on REGULATOR && SPMI && NET
+	depends on ARCH_QCOM || COMPILE_TEST
+	select REGMAP_SPMI
+	select QCOM_QMI_HELPERS
+	help
+	  Restart an external Qualcomm modem (such as the SDX55M of some
+	  SM8250 phones) through a software warm reset of its own PMIC before
+	  the PCIe host brings up the link, exposed as the regulator of the
+	  PCIe endpoint.
+
 config QCOM_ONEPLUS_SENSOR_DEVINFO
 	tristate "OnePlus sensor device info"
 	depends on QCOM_SMEM
