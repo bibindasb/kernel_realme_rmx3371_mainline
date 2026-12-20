@@ -660,6 +660,15 @@ config VIDEO_OV6211
 	  To compile this driver as a module, choose M here: the
 	  module will be called ov6211.
 
+config VIDEO_RMX3371_OV
+	tristate "realme RMX3371 OV64B and OV02B10 camera modules"
+	depends on OF && GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  Sensor driver for the QTech OV64B (main) and Shine OV02B10 (macro)
+	  camera modules of the realme GT Neo 3T (RMX3371), using the
+	  24 MHz mode tables in rmx3371-ov-profiles.h.
+
 config VIDEO_OV64A40
 	tristate "OmniVision OV64A40 sensor support"
 	select V4L2_CCI_I2C
