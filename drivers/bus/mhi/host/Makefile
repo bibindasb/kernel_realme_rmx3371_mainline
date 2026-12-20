@@ -10,3 +10,6 @@ mhi_sahara-y := sahara.o
 
 # DEBUG
 ccflags-y += -DDEBUG
+
+obj-$(CONFIG_MHI_BUS_SATELLITE) += mhi_satellite.o
+mhi_satellite-y += satellite.o

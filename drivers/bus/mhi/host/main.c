@@ -22,6 +22,7 @@ int __must_check mhi_read_reg(struct mhi_controller *mhi_cntrl,
 {
 	return mhi_cntrl->read_reg(mhi_cntrl, base + offset, out);
 }
+EXPORT_SYMBOL_GPL(mhi_read_reg);
 
 int __must_check mhi_read_reg_field(struct mhi_controller *mhi_cntrl,
 				    void __iomem *base, u32 offset,
@@ -1727,3 +1728,73 @@ int mhi_get_channel_doorbell_offset(struct mhi_controller *mhi_cntrl, u32 *chdb_
 	return 0;
 }
 EXPORT_SYMBOL_GPL(mhi_get_channel_doorbell_offset);
+
+int mhi_device_configure(struct mhi_device *mhi_dev,
+			 enum dma_data_direction dir,
+			 struct mhi_buf *buf,
+			 int elements)
+{
+	struct mhi_controller *mhi_cntrl = mhi_dev->mhi_cntrl;
+	struct mhi_chan_ctxt *chan_ctxt;
+	struct mhi_event_ctxt *er_ctxt;
+	struct mhi_chan *mhi_chan;
+
+	switch (dir) {
+	case DMA_TO_DEVICE:
+		mhi_chan = mhi_dev->ul_chan;
+		break;
+	case DMA_FROM_DEVICE:
+	case DMA_BIDIRECTIONAL:
+	case DMA_NONE:
+		mhi_chan = mhi_dev->dl_chan;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	if (!mhi_chan)
+		return -ENODEV;
+
+	for (; elements > 0; elements--, buf++) {
+		if (!strcmp(buf->name, "ECA")) {
+			if (buf->len != sizeof(*er_ctxt))
+				return -EINVAL;
+
+			er_ctxt = &mhi_cntrl->mhi_ctxt->er_ctxt[mhi_chan->er_index];
+			memcpy(er_ctxt, buf->buf, sizeof(*er_ctxt));
+			continue;
+		}
+
+		if (!strcmp(buf->name, "CCA")) {
+			if (buf->len != sizeof(*chan_ctxt))
+				return -EINVAL;
+
+			chan_ctxt = &mhi_cntrl->mhi_ctxt->chan_ctxt[mhi_chan->chan];
+			memcpy(chan_ctxt, buf->buf, sizeof(*chan_ctxt));
+			continue;
+		}
+
+		return -EINVAL;
+	}
+
+	/* Make context writes visible before the channel is started. */
+	smp_wmb();
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mhi_device_configure);
+
+void mhi_get_channel_info(struct mhi_device *mhi_dev,
+			  u32 *ul_chan, u32 *dl_chan,
+			  u32 *ul_er, u32 *dl_er)
+{
+	if (ul_chan)
+		*ul_chan = mhi_dev->ul_chan ? mhi_dev->ul_chan->chan : U32_MAX;
+	if (dl_chan)
+		*dl_chan = mhi_dev->dl_chan ? mhi_dev->dl_chan->chan : U32_MAX;
+	if (ul_er)
+		*ul_er = mhi_dev->ul_chan ? mhi_dev->ul_chan->er_index : U32_MAX;
+	if (dl_er)
+		*dl_er = mhi_dev->dl_chan ? mhi_dev->dl_chan->er_index : U32_MAX;
+}
+EXPORT_SYMBOL_GPL(mhi_get_channel_info);

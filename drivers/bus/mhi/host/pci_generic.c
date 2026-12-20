@@ -526,6 +526,147 @@ static const struct mhi_controller_config modem_qcom_sdx55_flashless_config = {
 	.event_cfg = modem_qcom_v1_mhi_events,
 };
 
+static const struct mhi_channel_config rmx3371_sdx55_channels[] = {
+	/* A whole Sahara READ_DATA response is queued as one chained transfer */
+	MHI_CHANNEL_CONFIG_UL_SBL_AMSS(2, "SAHARA", 128, 0),
+	MHI_CHANNEL_CONFIG_DL_SBL_AMSS(3, "SAHARA", 32, 0),
+	/* The EFS sync uses the 32 bit memory debug request of Sahara */
+	MHI_CHANNEL_CONFIG_UL(10, "EFS", 32, 0),
+	MHI_CHANNEL_CONFIG_DL(11, "EFS", 32, 0),
+	MHI_CHANNEL_CONFIG_UL(4, "DIAG", 16, 1),
+	MHI_CHANNEL_CONFIG_DL(5, "DIAG", 16, 1),
+	MHI_CHANNEL_CONFIG_UL(12, "MBIM", 4, 0),
+	MHI_CHANNEL_CONFIG_DL(13, "MBIM", 4, 0),
+	MHI_CHANNEL_CONFIG_UL(14, "QMI", 4, 0),
+	MHI_CHANNEL_CONFIG_DL(15, "QMI", 4, 0),
+	MHI_CHANNEL_CONFIG_UL(20, "IPCR", 8, 0),
+	MHI_CHANNEL_CONFIG_DL(21, "IPCR", 8, 0),
+	MHI_CHANNEL_CONFIG_UL(46, "IP_SW0", 64, 2),
+	MHI_CHANNEL_CONFIG_DL(47, "IP_SW0", 64, 3),
+	/* ADSP satellite channels share offload event ring 4 on Realme RMX3371. */
+	{
+		.num = 50,
+		.name = "ADSP_0",
+		.num_elements = 64,
+		.event_ring = 4,
+		.dir = DMA_FROM_DEVICE,
+		.ee_mask = BIT(MHI_EE_AMSS),
+		.offload_channel = true,
+	},
+	{
+		.num = 51,
+		.name = "ADSP_1",
+		.num_elements = 64,
+		.event_ring = 4,
+		.dir = DMA_FROM_DEVICE,
+		.ee_mask = BIT(MHI_EE_AMSS),
+		.offload_channel = true,
+	},
+	{
+		.num = 70,
+		.name = "ADSP_2",
+		.num_elements = 64,
+		.event_ring = 4,
+		.dir = DMA_FROM_DEVICE,
+		.ee_mask = BIT(MHI_EE_AMSS),
+		.offload_channel = true,
+	},
+	{
+		.num = 71,
+		.name = "ADSP_3",
+		.num_elements = 64,
+		.event_ring = 4,
+		.dir = DMA_FROM_DEVICE,
+		.ee_mask = BIT(MHI_EE_AMSS),
+		.offload_channel = true,
+	},
+	/* Voice offload channel used by q6voice_dai for PCIe voting / mailbox. */
+	{
+		.num = 80,
+		.name = "AUDIO_VOICE_0",
+		.num_elements = 64,
+		.event_ring = 0,
+		.dir = DMA_FROM_DEVICE,
+		.ee_mask = BIT(MHI_EE_AMSS),
+		.offload_channel = true,
+	},
+	/*
+	 * With burst mode the downlink stalls under load on this modem, so the
+	 * hardware channels keep the doorbell burst disabled.
+	 */
+	{
+		.num = 100,
+		.name = "IP_HW0",
+		.num_elements = 128,
+		.event_ring = 7,
+		.dir = DMA_TO_DEVICE,
+		.ee_mask = BIT(MHI_EE_AMSS),
+		.pollcfg = 0,
+		.doorbell = MHI_DB_BRST_DISABLE,
+		.lpm_notify = false,
+		.offload_channel = false,
+		.doorbell_mode_switch = false,
+	},
+	{
+		.num = 101,
+		.name = "IP_HW0",
+		.num_elements = 128,
+		.event_ring = 8,
+		.dir = DMA_FROM_DEVICE,
+		.ee_mask = BIT(MHI_EE_AMSS),
+		.pollcfg = 0,
+		.doorbell = MHI_DB_BRST_DISABLE,
+		.lpm_notify = false,
+		.offload_channel = false,
+		.doorbell_mode_switch = false,
+	},
+};
+
+/* Keep DSP-owned and reserved ring slots (4, 5, 6) off the host IP path.
+ * IP_HW0 stays on MSI 5 and 6 via event rings 7 and 8.
+ */
+static struct mhi_event_config rmx3371_sdx55_events[] = {
+	[0] = MHI_EVENT_CONFIG_CTRL(0, 64),
+	[1] = MHI_EVENT_CONFIG_DATA(1, 128),
+	[2] = MHI_EVENT_CONFIG_SW_DATA(2, 64),
+	[3] = MHI_EVENT_CONFIG_SW_DATA(3, 64),
+	[4] = {
+		.num_elements = 512,
+		.irq = 0,
+		.mode = MHI_DB_BRST_DISABLE,
+		.data_type = MHI_ER_DATA,
+		.channel = U32_MAX,
+		.offload_channel = true,
+	},
+	[5] = {
+		.num_elements = 512,
+		.irq = 0,
+		.mode = MHI_DB_BRST_DISABLE,
+		.data_type = MHI_ER_DATA,
+		.channel = U32_MAX,
+		.offload_channel = true,
+	},
+	[6] = {
+		.num_elements = 64,
+		.irq = 0,
+		.mode = MHI_DB_BRST_DISABLE,
+		.data_type = MHI_ER_DATA,
+		.channel = U32_MAX,
+		.offload_channel = true,
+	},
+	[7] = MHI_EVENT_CONFIG_HW_DATA(4, 1024, 100),
+	[8] = MHI_EVENT_CONFIG_HW_DATA(5, 2048, 101),
+};
+
+static const struct mhi_controller_config rmx3371_sdx55_config = {
+	.max_channels = 128,
+	.timeout_ms = 20000,
+	.num_channels = ARRAY_SIZE(rmx3371_sdx55_channels),
+	.ch_cfg = rmx3371_sdx55_channels,
+	.num_events = ARRAY_SIZE(rmx3371_sdx55_events),
+	.event_cfg = rmx3371_sdx55_events,
+};
+
 /*
  * SDX55 without flash, as soldered on some phones: the SBL is loaded over BHI,
  * the remaining images are requested over Sahara (see MHI_BUS_SAHARA). The
@@ -1496,7 +1637,11 @@ static int mhi_pci_get_irqs(struct mhi_controller *mhi_cntrl,
 	 * Alloc one MSI vector for BHI + one vector per event ring, ideally...
 	 * No explicit pci_free_irq_vectors required, done by pcim_release.
 	 */
-	mhi_cntrl->nr_irqs = 1 + mhi_cntrl_config->num_events;
+	/* Reserved SDX55 offload slots (4, 5, 6) do not consume host MSI vectors. */
+	if (mhi_cntrl_config == &rmx3371_sdx55_config)
+		mhi_cntrl->nr_irqs = 7;
+	else
+		mhi_cntrl->nr_irqs = 1 + mhi_cntrl_config->num_events;
 
 	nr_vectors = pci_alloc_irq_vectors(pdev, 1, roundup_pow_of_two(mhi_cntrl->nr_irqs),
 					   PCI_IRQ_MSIX | PCI_IRQ_MSI);
@@ -1838,6 +1983,10 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		mhi_cntrl_config = info->vf_config;
 	else
 		mhi_cntrl_config = info->config;
+
+	if (mhi_cntrl_config == &modem_qcom_sdx55_flashless_config &&
+	    of_machine_is_compatible("realme,rmx3371"))
+		mhi_cntrl_config = &rmx3371_sdx55_config;
 
 	/* Initialize health check monitor only for Physical functions */
 	if (!pdev->is_virtfn)

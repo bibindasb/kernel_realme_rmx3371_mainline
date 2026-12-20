@@ -29,6 +29,19 @@ config MHI_BUS_SAHARA
 	  the OnePlus 8 Pro) requests over the Sahara protocol on the MHI
 	  SAHARA channel after its boot loader has started.
 
+config MHI_BUS_SATELLITE
+	tristate "MHI satellite (share channels with a remote subsystem)"
+	depends on MHI_BUS && RPMSG
+	help
+	  Let a remote subsystem drive some of the MHI channels itself. The
+	  remote supplies its own channel and event ring contexts over a
+	  glink/rpmsg link and rings the doorbells directly; this driver only
+	  proxies the operations it cannot perform, such as IOMMU mapping and
+	  channel start/stop.
+
+	  Needed for call audio on boards where the modem is on PCIe and the
+	  audio DSP has to talk to it without the CPU in the data path.
+
 config MHI_BUS_PCI_GENERIC
 	tristate "MHI PCI controller driver"
 	depends on MHI_BUS
