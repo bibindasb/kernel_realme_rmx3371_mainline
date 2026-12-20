@@ -1,0 +1,2058 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * realme GT Neo 3T (RMX3371), SM8250-AC (Snapdragon 870).
+ *
+ * Experimental: never booted on this device. Every value below is taken
+ * from the vendor device tree (oplus project 21733, prjversion 21732:
+ * kona-v2.1.dts + kona-mtp-overlay.dts); see notes/DTS-RMX3371.md for the
+ * source of each GPIO, rail and bus address.
+ *
+ * Rail voltages: only rails with a consumer described here are listed.
+ * Mainline consumers mostly do not request a voltage, so where the vendor
+ * consumer asks for a single value inside the vendor regulator range, that
+ * value is used as a fixed constraint; otherwise the vendor range is kept.
+ *
+ * Not described (no mainline driver/binding): MPS MP2650 charger
+ * (i2c5 0x5c) and its charge pump (i2c5 0x68), RK826 SuperVOOC MCU
+ * (i2c16 0x0a), 2x TFA98xx speaker amplifiers (i2c15 0x34/0x35), AW8697
+ * haptics (i2c11 0x5a), OV64B main and OV02B macro sensors, the optical
+ * fingerprint sensor (TZ owned) and the audio card.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/arm/qcom,ids.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/linux-event-codes.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/media/video-interfaces.h>
+#include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
+#include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
+#include <dt-bindings/usb/pd.h>
+#include "sm8250.dtsi"
+#include "pm8150.dtsi"
+#include "pm8150b.dtsi"
+#include "pm8150l.dtsi"
+
+/*
+ * The vendor carve-outs (kona.dtsi reserved-memory) differ from the
+ * generic SM8250 map; they match the OnePlus 8 series layout.
+ */
+/delete-node/ &removed_mem;
+/delete-node/ &camera_mem;
+/delete-node/ &wlan_mem;
+/delete-node/ &ipa_fw_mem;
+/delete-node/ &ipa_gsi_mem;
+/delete-node/ &gpu_mem;
+/delete-node/ &npu_mem;
+/delete-node/ &video_mem;
+/delete-node/ &cvp_mem;
+/delete-node/ &cdsp_mem;
+/delete-node/ &slpi_mem;
+/delete-node/ &adsp_mem;
+/delete-node/ &spss_mem;
+/delete-node/ &cdsp_secure_heap;
+
+/ {
+	model = "realme GT Neo 3T";
+	compatible = "realme,rmx3371", "qcom,sm8250";
+	chassis-type = "handset";
+
+	/* realme/OPLUS ABL selects the dtb (and dtbo entry) by oplus,dtsi_no (RMX3371 = 21623) */
+	oplus,dtsi_no = <0x5477>;
+
+	/* kona-v2.1.dtsi msm-id; board-id from kona-mtp-overlay.dts / kona-v2.1.dts */
+	qcom,msm-id = <QCOM_ID_SM8250 0x20001>;
+	qcom,board-id = <0x10008 0x0>, <0x0 0x0>;
+
+	aliases {
+		serial0 = &uart12;
+		serial1 = &uart6;
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		stdout-path = "serial0:115200n8";
+
+		/*
+		 * Continuous splash left by the bootloader (cont_splash_region).
+		 * The panel rails are listed so they stay on until the DSI
+		 * panel driver takes over.
+		 */
+		framebuffer: framebuffer@9c000000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0x9c000000 0x0 (1080 * 2400 * 4)>;
+			width = <1080>;
+			height = <2400>;
+			stride = <(1080 * 4)>;
+			format = "a8r8g8b8";
+			clocks = <&dispcc DISP_CC_MDSS_AHB_CLK>,
+				 <&gcc GCC_DISP_HF_AXI_CLK>,
+				 <&gcc GCC_DISP_SF_AXI_CLK>,
+				 <&dispcc DISP_CC_MDSS_VSYNC_CLK>,
+				 <&dispcc DISP_CC_MDSS_MDP_CLK>,
+				 <&dispcc DISP_CC_MDSS_BYTE0_CLK>,
+				 <&dispcc DISP_CC_MDSS_BYTE0_INTF_CLK>,
+				 <&dispcc DISP_CC_MDSS_PCLK0_CLK>,
+				 <&dispcc DISP_CC_MDSS_ESC0_CLK>;
+			power-domains = <&dispcc MDSS_GDSC>;
+			vddio-supply = <&vreg_l14a_1p8>;
+			vci-supply = <&vreg_l13a_3p0>;
+			vout-supply = <&vreg_l2c_1p152>;
+		};
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		label = "Volume keys";
+		autorepeat;
+
+		/*
+		 * PM8150 GPIO1 (volume down) is left as the bootloader set it
+		 * (input, pull-up, VIN1): the vendor tree never configures it and
+		 * writing its pinconf fails here, which made gpio-keys fail to probe.
+		 */
+		pinctrl-0 = <&vol_up_n>;
+		pinctrl-names = "default";
+
+		key-vol-up {
+			label = "Volume Up";
+			gpios = <&pm8150_gpios 6 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <15>;
+			linux,can-disable;
+			wakeup-source;
+		};
+
+		key-vol-down {
+			label = "Volume Down";
+			gpios = <&pm8150_gpios 1 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEDOWN>;
+			debounce-interval = <15>;
+			linux,can-disable;
+			wakeup-source;
+		};
+	};
+
+	qca6390-pmu {
+		compatible = "qcom,qca6390-pmu";
+
+		pinctrl-0 = <&bt_en_default>, <&wlan_en_default>;
+		pinctrl-1 = <&bt_en_sleep>, <&wlan_en_sleep>;
+		pinctrl-names = "default", "sleep";
+
+		/*
+		 * Vendor cnss/BT nodes: aon = S6A 0.95 V, io = S4A 1.8 V,
+		 * rfa1 = S5A 1.9 V, rfa2 = S8C 1.35 V. The digital rail
+		 * (PM8009 S2 on reference boards) is commented out by oplus;
+		 * as on the OnePlus 8T, PMU/RFA 0.95 V come from S6A.
+		 */
+		vddaon-supply = <&vreg_s6a_0p95>;
+		vddpmu-supply = <&vreg_s6a_0p95>;
+		vddrfa0p95-supply = <&vreg_s6a_0p95>;
+		vddrfa1p3-supply = <&vreg_s8c_1p35>;
+		vddrfa1p9-supply = <&vreg_s5a_1p9>;
+		vddpcie1p3-supply = <&vreg_s8c_1p35>;
+		vddpcie1p9-supply = <&vreg_s5a_1p9>;
+		vddio-supply = <&vreg_s4a_1p8>;
+
+		wlan-enable-gpios = <&tlmm 20 GPIO_ACTIVE_HIGH>;
+		bt-enable-gpios = <&tlmm 21 GPIO_ACTIVE_HIGH>;
+
+		regulators {
+			vreg_pmu_rfa_cmn: ldo0 {
+				regulator-name = "vreg_pmu_rfa_cmn";
+			};
+
+			vreg_pmu_aon_0p59: ldo1 {
+				regulator-name = "vreg_pmu_aon_0p59";
+			};
+
+			vreg_pmu_wlcx_0p8: ldo2 {
+				regulator-name = "vreg_pmu_wlcx_0p8";
+			};
+
+			vreg_pmu_wlmx_0p85: ldo3 {
+				regulator-name = "vreg_pmu_wlmx_0p85";
+			};
+
+			vreg_pmu_btcmx_0p85: ldo4 {
+				regulator-name = "vreg_pmu_btcmx_0p85";
+			};
+
+			vreg_pmu_rfa_0p8: ldo5 {
+				regulator-name = "vreg_pmu_rfa_0p8";
+			};
+
+			vreg_pmu_rfa_1p2: ldo6 {
+				regulator-name = "vreg_pmu_rfa_1p2";
+			};
+
+			vreg_pmu_rfa_1p7: ldo7 {
+				regulator-name = "vreg_pmu_rfa_1p7";
+			};
+
+			vreg_pmu_pcie_0p9: ldo8 {
+				regulator-name = "vreg_pmu_pcie_0p9";
+			};
+
+			vreg_pmu_pcie_1p8: ldo9 {
+				regulator-name = "vreg_pmu_pcie_1p8";
+			};
+		};
+	};
+
+	reserved-memory {
+		removed_mem: memory@80b00000 {
+			reg = <0x0 0x80b00000 0x0 0xcd00000>;
+			no-map;
+		};
+
+		camera_mem: memory@8dc00000 {
+			reg = <0x0 0x8dc00000 0x0 0x500000>;
+			no-map;
+		};
+
+		wlan_mem: memory@8e100000 {
+			reg = <0x0 0x8e100000 0x0 0x100000>;
+			no-map;
+		};
+
+		ipa_fw_mem: memory@8e200000 {
+			reg = <0x0 0x8e200000 0x0 0x10000>;
+			no-map;
+		};
+
+		ipa_gsi_mem: memory@8e210000 {
+			reg = <0x0 0x8e210000 0x0 0xa000>;
+			no-map;
+		};
+
+		gpu_mem: memory@8e21a000 {
+			reg = <0x0 0x8e21a000 0x0 0x2000>;
+			no-map;
+		};
+
+		npu_mem: memory@8e300000 {
+			reg = <0x0 0x8e300000 0x0 0x500000>;
+			no-map;
+		};
+
+		video_mem: memory@8e800000 {
+			reg = <0x0 0x8e800000 0x0 0x500000>;
+			no-map;
+		};
+
+		cvp_mem: memory@8ed00000 {
+			reg = <0x0 0x8ed00000 0x0 0x500000>;
+			no-map;
+		};
+
+		cdsp_mem: memory@8f200000 {
+			reg = <0x0 0x8f200000 0x0 0x1400000>;
+			no-map;
+		};
+
+		slpi_mem: memory@90600000 {
+			reg = <0x0 0x90600000 0x0 0x1500000>;
+			no-map;
+		};
+
+		adsp_mem: memory@91b00000 {
+			reg = <0x0 0x91b00000 0x0 0x2500000>;
+			no-map;
+		};
+
+		spss_mem: memory@94000000 {
+			reg = <0x0 0x94000000 0x0 0x100000>;
+			no-map;
+		};
+
+		cdsp_secure_heap: memory@94100000 {
+			reg = <0x0 0x94100000 0x0 0x4600000>;
+			no-map;
+		};
+
+		/* cont_splash_region; disp_rdump_region lies inside it */
+		cont_splash_mem: memory@9c000000 {
+			reg = <0x0 0x9c000000 0x0 0x2300000>;
+			no-map;
+		};
+
+		/* dfps_data_region */
+		memory@9e300000 {
+			reg = <0x0 0x9e300000 0x0 0x100000>;
+			no-map;
+		};
+
+		/* oplus kboot_uboot_logmem (XBL/UEFI log) */
+		memory@9fe00000 {
+			reg = <0x0 0x9fe00000 0x0 0x200000>;
+			no-map;
+		};
+
+		ramoops@b0000000 {
+			compatible = "ramoops";
+			reg = <0x0 0xb0000000 0x0 0x400000>;
+			record-size = <0x40000>;
+			console-size = <0x40000>;
+			ftrace-size = <0x40000>;
+			pmsg-size = <0x200000>;
+			ecc-size = <0>;
+		};
+	};
+
+	vph_pwr: regulator-vph-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "vph_pwr";
+		regulator-min-microvolt = <3700000>;
+		regulator-max-microvolt = <3700000>;
+		regulator-always-on;
+	};
+
+	/*
+	 * PM8150 S4 (vendor range 1.8-1.92 V, init 1.8 V) is kept on by the
+	 * firmware; it is modelled as fixed like on other SM8250 phones.
+	 */
+	vreg_s4a_1p8: regulator-vreg-s4a-1p8 {
+		compatible = "regulator-fixed";
+		regulator-name = "vreg_s4a_1p8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+		vin-supply = <&vph_pwr>;
+	};
+};
+
+&adsp {
+	firmware-name = "qcom/sm8250/realme/rmx3371/adsp.mbn";
+
+	status = "okay";
+};
+
+&apps_rsc {
+	regulators-0 {
+		compatible = "qcom,pm8150-rpmh-regulators";
+		qcom,pmic-id = "a";
+
+		vdd-s1-supply = <&vph_pwr>;
+		vdd-s2-supply = <&vph_pwr>;
+		vdd-s3-supply = <&vph_pwr>;
+		vdd-s4-supply = <&vph_pwr>;
+		vdd-s5-supply = <&vph_pwr>;
+		vdd-s6-supply = <&vph_pwr>;
+		vdd-s7-supply = <&vph_pwr>;
+		vdd-s8-supply = <&vph_pwr>;
+		vdd-s9-supply = <&vph_pwr>;
+		vdd-s10-supply = <&vph_pwr>;
+		vdd-l2-l10-supply = <&vreg_bob>;
+		vdd-l3-l4-l5-l18-supply = <&vreg_s6a_0p95>;
+		vdd-l6-l9-supply = <&vreg_s8c_1p35>;
+		vdd-l7-l12-l14-l15-supply = <&vreg_s5a_1p9>;
+		vdd-l13-l16-l17-supply = <&vreg_bob>;
+
+		/* vendor 1.824-2.04 V; QCA6390 rfa1 asks 1.9 V (next step) */
+		vreg_s5a_1p9: smps5 {
+			regulator-name = "vreg_s5a_1p9";
+			regulator-min-microvolt = <1904000>;
+			regulator-max-microvolt = <1904000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* vendor 0.6-1.128 V; QCA6390 aon asks 0.95 V (next step) */
+		vreg_s6a_0p95: smps6 {
+			regulator-name = "vreg_s6a_0p95";
+			regulator-min-microvolt = <952000>;
+			regulator-max-microvolt = <952000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l2a_3p1: ldo2 {
+			regulator-name = "vreg_l2a_3p1";
+			regulator-min-microvolt = <3072000>;
+			regulator-max-microvolt = <3072000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l5a_0p88: ldo5 {
+			regulator-name = "vreg_l5a_0p88";
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <880000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l6a_1p2: ldo6 {
+			regulator-name = "vreg_l6a_1p2";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l9a_1p2: ldo9 {
+			regulator-name = "vreg_l9a_1p2";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l12a_1p8: ldo12 {
+			regulator-name = "vreg_l12a_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* panel VCI */
+		vreg_l13a_3p0: ldo13 {
+			regulator-name = "vreg_l13a_3p0";
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <3008000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* vendor 1.65-1.88 V; panel VDDIO asks 1.8 V */
+		vreg_l14a_1p8: ldo14 {
+			regulator-name = "vreg_l14a_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* camera DOVDD */
+		vreg_l15a_1p8: ldo15 {
+			regulator-name = "vreg_l15a_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/*
+		 * UFS VCC: vendor rail 2.496-3.008 V, UFS node
+		 * vcc-voltage-level = <2504000 2950000> with vcc-low-voltage-sup.
+		 */
+		vreg_l17a_2p5: ldo17 {
+			regulator-name = "vreg_l17a_2p5";
+			regulator-min-microvolt = <2504000>;
+			regulator-max-microvolt = <2950000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* vendor 0.8-0.92 V; USB QMP PHY asks 0.912 V */
+		vreg_l18a_0p91: ldo18 {
+			regulator-name = "vreg_l18a_0p91";
+			regulator-min-microvolt = <912000>;
+			regulator-max-microvolt = <912000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+
+	regulators-1 {
+		compatible = "qcom,pm8150l-rpmh-regulators";
+		qcom,pmic-id = "c";
+
+		vdd-s1-supply = <&vph_pwr>;
+		vdd-s2-supply = <&vph_pwr>;
+		vdd-s3-supply = <&vph_pwr>;
+		vdd-s4-supply = <&vph_pwr>;
+		vdd-s5-supply = <&vph_pwr>;
+		vdd-s6-supply = <&vph_pwr>;
+		vdd-s7-supply = <&vph_pwr>;
+		vdd-s8-supply = <&vph_pwr>;
+		vdd-l1-l8-supply = <&vreg_s4a_1p8>;
+		vdd-l2-l3-supply = <&vreg_s8c_1p35>;
+		vdd-l4-l5-l6-supply = <&vreg_bob>;
+		vdd-l7-l11-supply = <&vreg_bob>;
+		vdd-l9-l10-supply = <&vreg_bob>;
+		vdd-bob-supply = <&vph_pwr>;
+
+		/* vendor 1.2-1.4 V; QCA6390 rfa2 asks 1.35 V (next step) */
+		vreg_s8c_1p35: smps8 {
+			regulator-name = "vreg_s8c_1p35";
+			regulator-min-microvolt = <1352000>;
+			regulator-max-microvolt = <1352000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_bob: bob {
+			regulator-name = "vreg_bob";
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <3960000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
+		};
+
+		/* touch VCC */
+		vreg_l1c_1p8: ldo1 {
+			regulator-name = "vreg_l1c_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* vendor 1.12-1.304 V; panel VOUT asks 1.152 V */
+		vreg_l2c_1p152: ldo2 {
+			regulator-name = "vreg_l2c_1p152";
+			regulator-min-microvolt = <1152000>;
+			regulator-max-microvolt = <1152000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* vendor 0.8-1.2 V; Hi846 DVDD asks 1.2 V */
+		vreg_l3c_1p2: ldo3 {
+			regulator-name = "vreg_l3c_1p2";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* vendor 2.704-2.96 V; main camera AF (cam_vaf) asks 2.8 V */
+		vreg_l9c_2p8: ldo9 {
+			regulator-name = "vreg_l9c_2p8";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* vendor 2.9-3.304 V; touch vdd_2v8_volt = 3.008 V */
+		vreg_l11c_3p0: ldo11 {
+			regulator-name = "vreg_l11c_3p0";
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <3008000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+};
+
+/* Vendor kona-pinctrl.dtsi drives MCLK1 at 6 mA */
+&cam_mclk1_default {
+	drive-strength = <6>;
+};
+
+&camss {
+	vdda-phy-supply = <&vreg_l5a_0p88>;
+	vdda-pll-supply = <&vreg_l9a_1p2>;
+
+	status = "okay";
+
+	ports {
+		/* CSIPHY0: Hi846 ultra-wide */
+		port@0 {
+			csiphy0_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				remote-endpoint = <&hi846_ep>;
+			};
+		};
+
+		/* CSIPHY4: IMX471 front */
+		port@4 {
+			csiphy4_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				remote-endpoint = <&imx471_ep>;
+			};
+		};
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+/*
+ * CCI0 master 0: OV64B main sensor (0x36, CSIPHY2, MCLK0, reset GPIO90;
+ * no mainline driver), its EEPROM (0x50) and the AK7375 VCM.
+ */
+&cci0_i2c0 {
+	/*
+	 * AK7375C: vendor module data (qtech_ov64b.bin, "ov64b_ak7375c") and
+	 * oplus_cam_actuator_core.c use 8-bit address 0xe8. Register
+	 * compatibility of the C variant with the ak7375 driver is unverified.
+	 */
+	ov64b_vcm: lens@74 {
+		compatible = "asahi-kasei,ak7375";
+		reg = <0x74>;
+		vdd-supply = <&vreg_l9c_2p8>;
+		vio-supply = <&vreg_l15a_1p8>;
+	};
+};
+
+/*
+ * The vendor camera driver takes the CCI instance from the parent node
+ * cell-index and the bus from cci-master (cci-device is ignored for
+ * sensors). CCI0 master 1: Hi846 ultra-wide (CSIPHY0, MCLK1).
+ */
+&cci0_i2c1 {
+	clock-frequency = <400000>;
+
+	camera@22 {
+		compatible = "hynix,hi846";
+		reg = <0x22>;
+
+		/* Four lanes at 720 Mbit/s with the board 19.2 MHz MCLK1. */
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 78 GPIO_ACTIVE_LOW>;
+
+		vdda-supply = <&vreg_l4p_2p8>;
+		vddd-supply = <&vreg_l3c_1p2>;
+		vddio-supply = <&vreg_l15a_1p8>;
+
+		pinctrl-0 = <&cam_mclk1_default &cam_uw_rst_default>;
+		pinctrl-names = "default";
+
+		orientation = <1>;
+		rotation = <90>;
+
+		port {
+			hi846_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <360000000>;
+				remote-endpoint = <&csiphy0_ep>;
+			};
+		};
+	};
+};
+
+&cci1 {
+	status = "okay";
+};
+
+/*
+ * CCI1 master 0: OV02B macro sensor (0x3d, CSIPHY3, MCLK3, reset GPIO130,
+ * AVDD PM8008 L4; no mainline driver).
+ */
+
+/* CCI1 master 1: IMX471 front (CSIPHY4, MCLK2) */
+&cci1_i2c1 {
+	camera@10 {
+		compatible = "sony,imx471";
+		reg = <0x10>;
+
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 76 GPIO_ACTIVE_LOW>;
+
+		avdd-supply = <&vreg_l6p_2p8>;
+		dvdd-supply = <&vreg_l1p_1p05>;
+		dovdd-supply = <&vreg_l15a_1p8>;
+
+		pinctrl-0 = <&cam_mclk2_default &cam_front_rst_default>;
+		pinctrl-names = "default";
+
+		orientation = <0>;
+		rotation = <270>;
+
+		port {
+			imx471_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <748800000 400000000>;
+				remote-endpoint = <&csiphy4_ep>;
+			};
+		};
+	};
+};
+
+&cdsp {
+	firmware-name = "qcom/sm8250/realme/rmx3371/cdsp.mbn";
+
+	status = "okay";
+};
+
+&gmu {
+	status = "okay";
+};
+
+&gpi_dma0 {
+	status = "okay";
+};
+
+&gpi_dma1 {
+	status = "okay";
+};
+
+&gpi_dma2 {
+	status = "okay";
+};
+
+/* SD870 prime core: cpufreq-hw LUT tops out at 3.1872 GHz (SM8250-AC) */
+&cpu7_opp_table {
+	cpu7_opp22: opp-3187200000 {
+		opp-hz = /bits/ 64 <3187200000>;
+		opp-peak-kBps = <8368000 51609600>;
+	};
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/sm8250/realme/rmx3371/a650_zap.mbn";
+};
+
+/* NXP SN100T; the vendor node also lists CLKREQ on GPIO7 */
+&i2c1 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	nfc@28 {
+		compatible = "nxp,nxp-nci-i2c";
+		reg = <0x28>;
+
+		/*
+		 * Rising edge, not level-high: nxp-nci enables its IRQ at probe while
+		 * the chip is still off (VEN low). With level-high and the pull-up
+		 * the line stayed high and fired 5.4 million times in ~50 s (boot log8),
+		 * starving CPU0. The vendor nq-nci driver kept the IRQ masked until open.
+		 */
+		interrupts-extended = <&tlmm 111 IRQ_TYPE_EDGE_RISING>;
+		enable-gpios = <&tlmm 83 GPIO_ACTIVE_HIGH>;
+		firmware-gpios = <&tlmm 110 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&nfc_int_default &nfc_en_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&i2c2 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	/* Camera PMIC; SID 0x8, regulators on SID 0x9 */
+	pm8008: pmic@8 {
+		compatible = "qcom,pm8008";
+		reg = <0x8>;
+
+		interrupts-extended = <&tlmm 63 IRQ_TYPE_EDGE_RISING>;
+		reset-gpios = <&tlmm 112 GPIO_ACTIVE_LOW>;
+
+		vdd-l1-l2-supply = <&vreg_s8c_1p35>;
+		vdd-l3-l4-supply = <&vreg_bob>;
+		vdd-l5-supply = <&vreg_s5a_1p9>;
+		vdd-l6-supply = <&vreg_bob>;
+		vdd-l7-supply = <&vreg_bob>;
+
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-ranges = <&pm8008 0 0 2>;
+
+		interrupt-controller;
+		#interrupt-cells = <2>;
+
+		#thermal-sensor-cells = <0>;
+
+		pinctrl-0 = <&pm8008_default>;
+		pinctrl-names = "default";
+
+		/*
+		 * Vendor ranges (kona.dtsi &L1P..&L7P): L1 1.05-1.1 V,
+		 * L2 0.95-1.1 V, L3 2.7-2.8 V, L4 1.8-2.9 V, L6 1.5-2.9 V.
+		 * The values below are the camera consumers' requests on the
+		 * 8 mV grid of the mainline driver. L5 and L7 have no
+		 * RMX3371 consumer and are left out.
+		 */
+		regulators {
+			/* IMX471 DVDD asks 1.05 V: first step is 1.056 V */
+			vreg_l1p_1p05: ldo1 {
+				regulator-name = "vreg_l1p_1p05";
+				regulator-min-microvolt = <1050000>;
+				regulator-max-microvolt = <1100000>;
+			};
+
+			/* OV64B DVDD asks 1.1 V, not on the grid: 1.096 V */
+			vreg_l2p_1p1: ldo2 {
+				regulator-name = "vreg_l2p_1p1";
+				regulator-min-microvolt = <1096000>;
+				regulator-max-microvolt = <1100000>;
+			};
+
+			/* OV64B AVDD */
+			vreg_l3p_2p8: ldo3 {
+				regulator-name = "vreg_l3p_2p8";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			/* Hi846 and OV02B AVDD */
+			vreg_l4p_2p8: ldo4 {
+				regulator-name = "vreg_l4p_2p8";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			/* IMX471 AVDD */
+			vreg_l6p_2p8: ldo6 {
+				regulator-name = "vreg_l6p_2p8";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+		};
+	};
+};
+
+&i2c13 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	/* FocalTech FT3658U; resolution in the vendor x8 mode is 8640x19200 */
+	touchscreen@38 {
+		compatible = "focaltech,ft3658u", "focaltech,ft3518";
+		reg = <0x38>;
+
+		interrupts-extended = <&tlmm 39 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&tlmm 38 GPIO_ACTIVE_LOW>;
+
+		vcc-supply = <&vreg_l11c_3p0>;
+		iovcc-supply = <&vreg_l1c_1p8>;
+
+		pinctrl-0 = <&ts_int_default &ts_reset_default>;
+		pinctrl-names = "default";
+
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <2400>;
+	};
+};
+
+&i2c15 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	typec-mux@42 {
+		compatible = "fcs,fsa4480";
+		reg = <0x42>;
+
+		mode-switch;
+		orientation-switch;
+
+		port {
+			fsa4480_sbu_mux: endpoint {
+				remote-endpoint = <&pm8150b_typec_sbu_out>;
+			};
+		};
+	};
+};
+
+/* TI BQ28Z610 on a 2S pack (vendor: qcom,vbatt_num = <2>, BLP887) */
+&i2c16 {
+	clock-frequency = <100000>;
+
+	status = "okay";
+
+	fuel-gauge@55 {
+		compatible = "ti,bq28z610";
+		reg = <0x55>;
+	};
+};
+
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&vreg_l9a_1p2>;
+
+	status = "okay";
+
+	/* Samsung AMS662ZS01, 1080x2400 DSC command mode, 4 lanes */
+	panel@0 {
+		compatible = "samsung,ams662zs01";
+		reg = <0>;
+
+		vddio-supply = <&vreg_l14a_1p8>;
+		vci-supply = <&vreg_l13a_3p0>;
+		vout-supply = <&vreg_l2c_1p152>;
+
+		enable-gpios = <&tlmm 125 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 75 GPIO_ACTIVE_LOW>;
+
+		width-mm = <70>;
+		height-mm = <153>;
+
+		pinctrl-0 = <&panel_reset_default &panel_vout_default &panel_te_default>;
+		pinctrl-1 = <&panel_reset_sleep &panel_vout_sleep &panel_te_default>;
+		pinctrl-names = "default", "sleep";
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&panel_in>;
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&vreg_l5a_0p88>;
+
+	status = "okay";
+};
+
+/* QCA6390 Wi-Fi */
+&pcie0 {
+	status = "okay";
+};
+
+&pcie0_phy {
+	vdda-phy-supply = <&vreg_l5a_0p88>;
+	vdda-pll-supply = <&vreg_l9a_1p2>;
+
+	status = "okay";
+};
+
+&pcieport0 {
+	wifi@0 {
+		compatible = "pci17cb,1101";
+		reg = <0x10000 0x0 0x0 0x0 0x0>;
+
+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn>;
+		vddaon-supply = <&vreg_pmu_aon_0p59>;
+		vddwlcx-supply = <&vreg_pmu_wlcx_0p8>;
+		vddwlmx-supply = <&vreg_pmu_wlmx_0p85>;
+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+		vddrfa1p7-supply = <&vreg_pmu_rfa_1p7>;
+		vddpcie0p9-supply = <&vreg_pmu_pcie_0p9>;
+		vddpcie1p8-supply = <&vreg_pmu_pcie_1p8>;
+	};
+};
+
+/*
+ * PCIe1 stays disabled: oplus disables it in kona-pcie.dtsi and its
+ * PERST#/WAKE# pins (GPIO82/84) are used for VOOC and the RF cable detect.
+ */
+
+/*
+ * SDX55M modem on PCIe2 (vendor qcom,ext-sdx55m: MDM2AP errfatal GPIO1,
+ * status GPIO3; AP2MDM errfatal GPIO57, status GPIO56). Described as on
+ * the OnePlus 8 Pro: flashless MHI device, MSIs routed to GIC SPIs
+ * 832-863 like the vendor pcie2_msi node.
+ */
+&intc {
+	msi-controller;
+	mbi-ranges = <832 32>;
+	mbi-alias = <0x0 0x17a10000>;
+};
+
+&pcie2 {
+	msi-parent = <&intc>;
+
+	/* Restarts the SDX55 before the link is trained (qcom-ext-mdm-pon) */
+	vddpe-3v3-supply = <&sdx55_pon>;
+
+	status = "okay";
+
+	pcie@0 {
+		modem@0,0 {
+			compatible = "pci17cb,0306";
+			reg = <0x10000 0x0 0x0 0x0 0x0>;
+			qcom,flashless;
+		};
+	};
+};
+
+/*
+ * PMIC of the external SDX55M modem (stock: qcom,pmxprairie@8, power-on@800
+ * with qcom,modem-reset). Stock warm-resets it over SPMI before every first
+ * power-on of the modem (esoc sdx55m_toggle_soft_reset), then raises
+ * ap2mdm-status.
+ */
+&spmi_bus {
+	pmic@8 {
+		compatible = "qcom,spmi-pmic";
+		reg = <0x8 SPMI_USID>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		sdx55_pon: pon@800 {
+			compatible = "qcom,ext-mdm-pon";
+			reg = <0x800>;
+			regulator-name = "sdx55-pon";
+			ap2mdm-status-gpios = <&tlmm 56 GPIO_ACTIVE_HIGH>;
+			mdm2ap-status-gpios = <&tlmm 3 GPIO_ACTIVE_HIGH>;
+		};
+	};
+};
+
+&pcie2_phy {
+	vdda-phy-supply = <&vreg_l5a_0p88>;
+	vdda-pll-supply = <&vreg_l9a_1p2>;
+
+	status = "okay";
+};
+
+&pm8150_gpios {
+	vol_up_n: vol-up-n-state {
+		pins = "gpio6";
+		function = "normal";
+		power-source = <1>;
+		input-enable;
+		bias-pull-up;
+	};
+};
+
+/*
+ * VBUS for OTG comes from the MP2650 (OTG enable on PM8150 GPIO3), not from
+ * the PM8150B boost, so the port is sink only until a charger driver exists.
+ */
+&pm8150b_typec {
+	vdd-pdphy-supply = <&vreg_l2a_3p1>;
+
+	status = "okay";
+
+	connector {
+		compatible = "usb-c-connector";
+
+		power-role = "sink";
+		data-role = "dual";
+		self-powered;
+
+		op-sink-microwatt = <10000000>;
+		sink-pdos = <PDO_FIXED(5000, 3000,
+				       PDO_FIXED_DUAL_ROLE |
+				       PDO_FIXED_USB_COMM |
+				       PDO_FIXED_DATA_SWAP)>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				pm8150b_hs_in: endpoint {
+					remote-endpoint = <&usb_1_dwc3_hs_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				pm8150b_ss_in: endpoint {
+					remote-endpoint = <&usb_1_qmpphy_out>;
+				};
+			};
+
+			port@2 {
+				reg = <2>;
+
+				pm8150b_typec_sbu_out: endpoint {
+					remote-endpoint = <&fsa4480_sbu_mux>;
+				};
+			};
+		};
+	};
+};
+
+/*
+ * Rear flash: the vendor camera-flash nodes always drive flash0+flash1 /
+ * torch0+torch1 together. Limits are the vendor default currents per
+ * channel (torch 300 mA, flash 1.0-1.1 A) times two, below the per channel
+ * maxima (torch 500 mA, flash 1.5 A).
+ */
+&pm8150l_flash {
+	status = "okay";
+
+	led-0 {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_WHITE>;
+		led-sources = <1>, <2>;
+		led-max-microamp = <600000>;
+		flash-max-microamp = <2000000>;
+		flash-max-timeout-us = <1280000>;
+	};
+};
+
+&pon {
+	mode-bootloader = <0x2>;
+	mode-recovery = <0x1>;
+};
+
+&pon_pwrkey {
+	status = "okay";
+};
+
+/*
+ * The vendor PON node maps RESIN to KEY_VOLUMEDOWN, but the board gpio-keys
+ * node uses PM8150 GPIO1. Enable this only if GPIO1 turns out to be wrong.
+ */
+&pon_resin {
+	linux,code = <KEY_VOLUMEDOWN>;
+};
+
+&qupv3_id_0 {
+	status = "okay";
+};
+
+&qupv3_id_1 {
+	status = "okay";
+};
+
+&qupv3_id_2 {
+	status = "okay";
+};
+
+&slpi {
+	firmware-name = "qcom/sm8250/realme/rmx3371/slpi.mbn";
+
+	status = "okay";
+};
+
+&tlmm {
+	/* As on other oplus SM8250 boards; owned by TZ */
+	gpio-reserved-ranges = <28 4>, <40 4>;
+
+	pinctrl-0 = <&ap2mdm_active>;
+	pinctrl-1 = <&ap2mdm_sleep>;
+	pinctrl-names = "default", "sleep";
+
+	/* ap2mdm-status (gpio56) is driven by the SDX55 PON sequence, see pmic@8 */
+
+	ap2mdm-errfatal-hog {
+		gpio-hog;
+		gpios = <57 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "ap2mdm-errfatal";
+	};
+
+	bt_en_default: bt-en-default-state {
+		pins = "gpio21";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-pull-up;
+		output-low;
+	};
+
+	bt_en_sleep: bt-en-sleep-state {
+		pins = "gpio21";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+		output-low;
+	};
+
+	cam_front_rst_default: cam-front-rst-default-state {
+		pins = "gpio76";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_mclk2_default: cam-mclk2-default-state {
+		pins = "gpio96";
+		function = "cam_mclk";
+		drive-strength = <6>;
+		bias-disable;
+	};
+
+	cam_uw_rst_default: cam-uw-rst-default-state {
+		pins = "gpio78";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	nfc_en_default: nfc-en-default-state {
+		pins = "gpio83", "gpio110";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	nfc_int_default: nfc-int-default-state {
+		pins = "gpio111";
+		function = "gpio";
+		drive-strength = <2>;
+		/* chip drives IRQ when powered; keep it low while VEN is off */
+		bias-pull-down;
+	};
+
+	panel_reset_default: panel-reset-default-state {
+		pins = "gpio75";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	panel_reset_sleep: panel-reset-sleep-state {
+		pins = "gpio75";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	panel_te_default: panel-te-default-state {
+		pins = "gpio66";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	panel_vout_default: panel-vout-default-state {
+		pins = "gpio125";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	panel_vout_sleep: panel-vout-sleep-state {
+		pins = "gpio125";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	pm8008_default: pm8008-default-state {
+		int-pins {
+			pins = "gpio63";
+			function = "gpio";
+			bias-disable;
+		};
+
+		reset-n-pins {
+			pins = "gpio112";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+			output-high;
+		};
+	};
+
+	ts_int_default: ts-int-default-state {
+		pins = "gpio39";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	ts_reset_default: ts-reset-default-state {
+		pins = "gpio38";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	wlan_en_default: wlan-en-default-state {
+		pins = "gpio20";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-pull-up;
+		output-low;
+	};
+
+	wlan_en_sleep: wlan-en-sleep-state {
+		pins = "gpio20";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+		output-low;
+	};
+};
+
+&uart6 {
+	status = "okay";
+
+	bluetooth {
+		compatible = "qcom,qca6390-bt";
+
+		/*
+		 * BT_EN (GPIO21) is driven by the qca6390-pmu power sequencer
+		 * (as on RB5); listing it here too makes it a shared GPIO that
+		 * needs the gpio-shared-proxy and kept the PMU deferred.
+		 */
+		swctrl-gpios = <&tlmm 124 GPIO_ACTIVE_HIGH>;
+
+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn>;
+		vddaon-supply = <&vreg_pmu_aon_0p59>;
+		vddbtcmx-supply = <&vreg_pmu_btcmx_0p85>;
+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+		vddrfa1p7-supply = <&vreg_pmu_rfa_1p7>;
+
+		/* The QCA6390 NVM carries a placeholder address; without one the controller stays unconfigured. */
+		local-bd-address = [31 37 33 4d 52 02];
+	};
+};
+
+&i2c5 {
+	status = "okay";
+};
+
+&i2c11 {
+	status = "okay";
+};
+
+/* Debug UART (vendor qupv3_se12_2uart) */
+&uart12 {
+	status = "okay";
+};
+
+&ufs_mem_hc {
+	vcc-supply = <&vreg_l17a_2p5>;
+	vcc-max-microamp = <800000>;
+	vccq-supply = <&vreg_l6a_1p2>;
+	vccq-max-microamp = <800000>;
+	vccq2-supply = <&vreg_s4a_1p8>;
+	vccq2-max-microamp = <800000>;
+
+	status = "okay";
+};
+
+&ufs_mem_phy {
+	vdda-phy-supply = <&vreg_l5a_0p88>;
+	vdda-pll-supply = <&vreg_l9a_1p2>;
+
+	status = "okay";
+};
+
+&usb_1 {
+	status = "okay";
+};
+
+&usb_1_dwc3 {
+	/* adb needs device mode; the PM8150B Type-C role switch does not switch to device on this phone. */
+	dr_mode = "peripheral";
+};
+
+&usb_1_dwc3_hs_out {
+	remote-endpoint = <&pm8150b_hs_in>;
+};
+
+&usb_1_hsphy {
+	vdda-pll-supply = <&vreg_l5a_0p88>;
+	vdda18-supply = <&vreg_l12a_1p8>;
+	vdda33-supply = <&vreg_l2a_3p1>;
+
+	status = "okay";
+};
+
+&usb_1_qmpphy {
+	vdda-phy-supply = <&vreg_l9a_1p2>;
+	vdda-pll-supply = <&vreg_l18a_0p91>;
+
+	status = "okay";
+};
+
+&usb_1_qmpphy_out {
+	remote-endpoint = <&pm8150b_ss_in>;
+};
+
+&venus {
+	firmware-name = "qcom/sm8250/realme/rmx3371/venus.mbn";
+
+	status = "okay";
+};
+
+/*
+ * Audio: 2x TFA9874 (tfa987x, no speaker protection firmware) on tertiary
+ * MI2S, WCD9385 headset codec over SoundWire RX/TX. See notes/AUDIO-RESEARCH.md.
+ */
+/ {
+	wcd938x: audio-codec {
+		compatible = "qcom,wcd9385-codec";
+
+		pinctrl-0 = <&wcd_default>;
+		pinctrl-names = "default";
+
+		reset-gpios = <&tlmm 32 GPIO_ACTIVE_LOW>;
+
+		vdd-buck-supply = <&vreg_s4a_1p8>;
+		vdd-rxtx-supply = <&vreg_s4a_1p8>;
+		vdd-io-supply = <&vreg_s4a_1p8>;
+		vdd-mic-bias-supply = <&vreg_bob>;
+
+		qcom,micbias1-microvolt = <2700000>;
+		qcom,micbias2-microvolt = <2700000>;
+		qcom,micbias3-microvolt = <2700000>;
+		qcom,micbias4-microvolt = <1800000>;
+
+		qcom,mbhc-buttons-vthreshold-microvolt = <130000 131000 253000 425000
+							  426000 426000 426000 426000>;
+		qcom,mbhc-headset-vthreshold-microvolt = <2600000>;
+		qcom,mbhc-headphone-vthreshold-microvolt = <75000>;
+
+		qcom,rx-device = <&wcd_rx>;
+		qcom,tx-device = <&wcd_tx>;
+
+		#sound-dai-cells = <1>;
+	};
+};
+
+&i2c15 {
+	/* 0x34: physically top earpiece/speaker (verified live on RMX3371), vendor tfa_channel = 1 */
+	spkr_34: audio-codec@34 {
+		compatible = "nxp,tfa9874";
+		reg = <0x34>;
+		vddd-supply = <&vreg_s4a_1p8>;
+		sound-channel = <1>;
+		sound-name-prefix = "Top Speaker";
+		#sound-dai-cells = <0>;
+	};
+
+	/* 0x35: physically bottom loudspeaker (verified live on RMX3371), vendor tfa_channel = 0 */
+	spkr_35: audio-codec@35 {
+		compatible = "nxp,tfa9874";
+		reg = <0x35>;
+		vddd-supply = <&vreg_s4a_1p8>;
+		sound-channel = <0>;
+		sound-name-prefix = "Bottom Speaker";
+		#sound-dai-cells = <0>;
+	};
+};
+
+&q6afedai {
+	dai@20 {
+		reg = <TERTIARY_MI2S_RX>;
+		qcom,sd-lines = <1>;
+	};
+
+	dai@21 {
+		reg = <TERTIARY_MI2S_TX>;
+		qcom,sd-lines = <0>;
+	};
+
+	dai@113 {
+		reg = <RX_CODEC_DMA_RX_0>;
+	};
+
+	dai@120 {
+		reg = <TX_CODEC_DMA_TX_3>;
+	};
+};
+
+&q6asmdai {
+	dai@0 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
+	};
+
+	dai@1 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
+	};
+
+	dai@2 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA3>;
+	};
+
+	dai@3 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA4>;
+	};
+};
+
+&rxmacro {
+	status = "okay";
+};
+
+&sound {
+	compatible = "qcom,sm8250-sndcard";
+	model = "SM8250-RMX3371";
+
+	pinctrl-0 = <&tert_mi2s_active>;
+	pinctrl-1 = <&tert_mi2s_sleep>;
+	pinctrl-names = "default", "sleep";
+
+	audio-routing =
+		"IN1_HPHL", "HPHL_OUT",
+		"IN2_HPHR", "HPHR_OUT",
+		"AMIC1", "MIC BIAS1",
+		"AMIC2", "MIC BIAS2",
+		"AMIC5", "MIC BIAS3",
+		"TX SWR_ADC0", "ADC1_OUTPUT",
+		"TX SWR_ADC1", "ADC2_OUTPUT",
+		"TX SWR_ADC2", "ADC3_OUTPUT",
+		"TX SWR_ADC3", "ADC4_OUTPUT";
+
+	mm1-dai-link {
+		link-name = "MultiMedia1";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+		};
+	};
+
+	mm2-dai-link {
+		link-name = "MultiMedia2";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		};
+	};
+
+	mm3-dai-link {
+		link-name = "MultiMedia3";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+		};
+	};
+
+	mm4-dai-link {
+		link-name = "MultiMedia4";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA4>;
+		};
+	};
+
+	speaker-dai-link {
+		link-name = "Speaker Playback";
+
+		codec {
+			sound-dai = <&spkr_35>, <&spkr_34>;
+		};
+
+		cpu {
+			sound-dai = <&q6afedai TERTIARY_MI2S_RX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+
+	wcd-playback-dai-link {
+		link-name = "WCD Playback";
+
+		codec {
+			sound-dai = <&wcd938x 0>, <&swr1 0>, <&rxmacro 0>;
+		};
+
+		cpu {
+			sound-dai = <&q6afedai RX_CODEC_DMA_RX_0>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+
+	wcd-capture-dai-link {
+		link-name = "WCD Capture";
+
+		codec {
+			sound-dai = <&wcd938x 1>, <&swr2 0>, <&txmacro 0>;
+		};
+
+		cpu {
+			sound-dai = <&q6afedai TX_CODEC_DMA_TX_3>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+};
+
+&swr1 {
+	status = "okay";
+
+	wcd_rx: codec@0,4 {
+		compatible = "sdw20217010d00";
+		reg = <0 4>;
+		qcom,rx-port-mapping = <1 2 3 4 5>;
+	};
+};
+
+&swr2 {
+	status = "okay";
+
+	wcd_tx: codec@0,3 {
+		compatible = "sdw20217010d00";
+		reg = <0 3>;
+		qcom,tx-port-mapping = <2 3 4 5>;
+	};
+};
+
+/* Vendor: rx-lines = <2> (SD1, GPIO137) to the amps, tx-lines = <1> (SD0) */
+&tert_mi2s_active {
+	data1-pins {
+		pins = "gpio137";
+		function = "mi2s2_data1";
+		drive-strength = <8>;
+		bias-disable;
+	};
+};
+
+&tlmm {
+	tert_mi2s_sleep: tert-mi2s-sleep-state {
+		sck-pins {
+			pins = "gpio133";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		data0-pins {
+			pins = "gpio134";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		ws-pins {
+			pins = "gpio135";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		data1-pins {
+			pins = "gpio137";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
+	wcd_default: wcd-default-state {
+		pins = "gpio32";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-low;
+	};
+};
+
+&txmacro {
+	status = "okay";
+};
+
+&vamacro {
+	/* no DMICs on this board; silences "qcom,dmic-sample-rate dt entry missing" */
+	qcom,dmic-sample-rate = <600000>;
+};
+
+/*
+ * Board thermistors, channel map from the RMX3371 (project 21623) downstream kona-mtp.dtsi:
+ *   pm8150:  xo_therm (XO_THERM), skin_therm (AMUX_THM1), pa_therm1 (AMUX_THM2)
+ *            (xo_therm and pa_therm1 read -40 C = open input on this board: ADC channel only)
+ *   pm8150b: 4g_pa_therm (AMUX_THM1), conn_therm (AMUX_THM3, USB connector)
+ *   pm8150l: 4g_5g_pa_therm (AMUX_THM1), skin_msm_therm (AMUX_THM2), pa_therm2 (AMUX_THM3)
+ * All 100k NTC, ratiometric. ADC-TM5 makes them thermal sensors (threshold interrupts).
+ */
+&pm8150_adc {
+	channel@4c {
+		reg = <ADC5_XO_THERM_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "xo_therm";
+	};
+
+	channel@4d {
+		reg = <ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "skin_therm";
+	};
+
+	channel@4e {
+		reg = <ADC5_AMUX_THM2_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "pa_therm1";
+	};
+};
+
+&pm8150_adc_tm {
+	status = "okay";
+
+	skin-therm@1 {
+		reg = <1>;
+		io-channels = <&pm8150_adc ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+};
+
+&pm8150b_adc {
+	channel@4d {
+		reg = <ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "4g_pa_therm";
+	};
+
+	channel@4f {
+		reg = <ADC5_AMUX_THM3_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "conn_therm";
+	};
+};
+
+&pm8150b_adc_tm {
+	status = "okay";
+
+	conn-therm@0 {
+		reg = <0>;
+		io-channels = <&pm8150b_adc ADC5_AMUX_THM3_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	pa-4g-therm@1 {
+		reg = <1>;
+		io-channels = <&pm8150b_adc ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+};
+
+&pm8150l_adc {
+	channel@4d {
+		reg = <ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "pa_4g_5g_therm";
+	};
+
+	channel@4e {
+		reg = <ADC5_AMUX_THM2_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "skin_msm_therm";
+	};
+
+	channel@4f {
+		reg = <ADC5_AMUX_THM3_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "pa_therm2";
+	};
+};
+
+&pm8150l_adc_tm {
+	status = "okay";
+
+	pa-4g-5g-therm@0 {
+		reg = <0>;
+		io-channels = <&pm8150l_adc ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	skin-msm-therm@1 {
+		reg = <1>;
+		io-channels = <&pm8150l_adc ADC5_AMUX_THM2_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+
+	pa-therm2@2 {
+		reg = <2>;
+		io-channels = <&pm8150l_adc ADC5_AMUX_THM3_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time-us = <200>;
+	};
+};
+
+/*
+ * Sustained-load (skin) throttling. The SoC TSENS zones in sm8250.dtsi only act at 90/95 C (silicon
+ * protection); these act much earlier on the board temperature near the SoC, so the phone stays
+ * comfortable to hold. step_wise lowers one frequency step per poll while above a trip and gives
+ * the steps back below trip - hysteresis. Prime core first, then the big cluster and the GPU.
+ */
+/ {
+	thermal-zones {
+		skin-msm-thermal {
+			polling-delay-passive = <2000>;
+			polling-delay = <5000>;
+			thermal-sensors = <&pm8150l_adc_tm 1>;
+
+			/*
+			 * Staged: 48 C takes the top off the prime core, 51 C the big cores and GPU, 54 C limits further
+			 * (b8 stress test: board 56 C with only the first two stages).
+			 * The "hot" trips do nothing in the kernel: they only make it send trip-crossed events, which
+			 * the Android thermal HAL turns into the thermal status (thermal-rmx3371.json: 46 light,
+			 * 48 moderate, 51 severe, 54 critical, 57 emergency, 65 shutdown).
+			 */
+			trips {
+				trip-light {
+					temperature = <46000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				skin_msm_prime: trip-prime {
+					temperature = <48000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				skin_msm_big: trip-big {
+					temperature = <51000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				skin_msm_deep: trip-critical {
+					temperature = <54000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				trip-emergency {
+					temperature = <57000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+
+				trip-shutdown {
+					temperature = <65000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+
+			cooling-maps {
+				/*
+				 * Limited ranges: the skin trips only take the top off (prime >= ~2.0 GHz,
+				 * big >= ~1.8 GHz, GPU top 3 steps); the TSENS zones (90/95 C) can still go
+				 * lower if the SoC itself gets that hot. Full range pinned the prime core at
+				 * 845 MHz in the 8-core stress test (b6).
+				 */
+				map0 {
+					trip = <&skin_msm_prime>;
+					cooling-device = <&cpu7 0 10>;
+				};
+
+				map1 {
+					trip = <&skin_msm_big>;
+					cooling-device = <&cpu4 0 7>,
+							 <&gpu 0 3>;
+				};
+
+				/* only under very heavy sustained load: stronger limits, still above the minimum */
+				map2 {
+					trip = <&skin_msm_deep>;
+					cooling-device = <&cpu7 0 15>,
+							 <&cpu4 0 11>,
+							 <&gpu 0 5>;
+				};
+			};
+		};
+
+		skin-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <5000>;
+			thermal-sensors = <&pm8150_adc_tm 1>;
+
+			trips {
+				trip-hot {
+					temperature = <56000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		conn-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <5000>;
+			thermal-sensors = <&pm8150b_adc_tm 0>;
+
+			trips {
+				trip-hot {
+					temperature = <70000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		pa-4g-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <5000>;
+			thermal-sensors = <&pm8150b_adc_tm 1>;
+
+			trips {
+				trip-hot {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		pa-4g-5g-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <5000>;
+			thermal-sensors = <&pm8150l_adc_tm 0>;
+
+			trips {
+				trip-hot {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+
+		pa-therm2-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <5000>;
+			thermal-sensors = <&pm8150l_adc_tm 2>;
+
+			trips {
+				trip-hot {
+					temperature = <80000>;
+					hysteresis = <2000>;
+					type = "hot";
+				};
+			};
+		};
+	};
+};
+
+/*
+ * Sensor device info for the SLPI sensor firmware (SMEM item 130), copied from the stock
+ * dtbo overlay of this phone (oplus,dtsi_no 21623, the one the ABL picks; oplus,sensor-devinfo). The firmware reads
+ * from it which accel/mag/light-prox/rear-CCT chips are fitted and how they are mounted.
+ * Stock layout: 2 sources per sensor, 8 virtual sensors (oplus_sensor_devinfo.h SOURCE_NUM 2).
+ */
+/ {
+	sensor-devinfo {
+		compatible = "oneplus,sensor-devinfo";
+		oneplus,sources-per-sensor = <2>;
+
+		gsensor-0 {
+			sensor-name = <0x40>;
+			sensor-direction = <0x03>;
+			sensor-index = <0x00>;
+			sensor-type = <0x00>;
+		};
+
+		gsensor-1 {
+			sensor-name = <0x04>;
+			sensor-direction = <0x03>;
+			sensor-index = <0x01>;
+			sensor-type = <0x00>;
+		};
+
+		msensor-0 {
+			sensor-name = <0x01>;
+			sensor-direction = <0x05>;
+			sensor-index = <0x00>;
+			sensor-type = <0x02>;
+			parameter-number = <0x12>;
+			soft-mag-parameter = <0x29a0 0x00 0xd1 0x00 0xb6 0x01 0x11e 0x00 0x24ae 0x00 0x137 0x01 0x161 0x00 0x55 0x00 0x28e4 0x00>;
+		};
+
+		msensor-1 {
+			sensor-name = <0x02>;
+			sensor-direction = <0x05>;
+			sensor-index = <0x01>;
+			sensor-type = <0x02>;
+			parameter-number = <0x12>;
+			soft-mag-parameter = <0x270b 0x00 0x10c 0x01 0xb9 0x01 0x30 0x01 0x2326 0x00 0x133 0x01 0xc3 0x01 0x9e 0x01 0x26cc 0x00>;
+		};
+
+		lsensor-0 {
+			sensor-name = <0x10>;
+			sensor-index = <0x00>;
+			sensor-type = <0x03>;
+			als-type = <0x01>;
+			is-unit-device = <0x01>;
+			is-als-dri = <0x00>;
+			als-factor = <0x6e>;
+			is_als_initialed = <0x00>;
+			als_buffer_length = <0x0a>;
+			bus-number = <0x05>;
+			irq-number = <0x81>;
+		};
+
+		psensor-0 {
+			sensor-name = <0x10>;
+			sensor-index = <0x00>;
+			sensor-type = <0x04>;
+			bus-number = <0x05>;
+			irq-number = <0x81>;
+			ps-type = <0x01>;
+			low_step = <0x12c>;
+			high_step = <0x190>;
+			low_limit = <0x2bc>;
+			high_limit = <0x384>;
+			dirty_low_step = <0x1f4>;
+			dirty_high_step = <0x2bc>;
+			ps_dirty_limit = <0x708>;
+			ps_ir_limit = <0x7d0>;
+			ps_adjust_min = <0x00>;
+			ps_adjust_max = <0x73a>;
+			sampling_count = <0x05>;
+			step_max = <0x190>;
+			step_min = <0x64>;
+			step_div = <0x7d0>;
+			anti_shake_delta = <0x46>;
+			dynamic_cali_max = <0x1388>;
+			raw2offset_radio = <0x3e8>;
+			offset_max = <0xea60>;
+			offset_range_min = <0x00>;
+			offset_range_max = <0xfffe>;
+			force_cali_limit = <0x7d0>;
+			cali_jitter_limit = <0x1e>;
+			cal_offset_margin = <0xbb8>;
+		};
+
+		cctrsensor-0 {
+			decoupled-driver = <0x00>;
+			sensor-name = <0x01>;
+			sensor-index = <0x00>;
+			sensor-type = <0x07>;
+			bus-number = <0x04>;
+			publish-sensors = <0x07>;
+			is-ch-dri = <0x00>;
+			timer-size = <0x19>;
+			fac-cali-sensor = <0x02>;
+			para-matrix = <0x03>;
+		};
+
+		pickup_detect {
+			sensor-type = <0x00>;
+			is-virtual-sensor;
+			is-need-prox = <0x01>;
+			prox-type = <0x00>;
+		};
+
+		lux_aod {
+			sensor-type = <0x01>;
+			is-virtual-sensor;
+			thrd-low = <0x0c>;
+			thrd-high = <0x32>;
+			als-type = <0x00>;
+		};
+
+		fp_display {
+			sensor-type = <0x03>;
+			is-virtual-sensor;
+			prox-type = <0x00>;
+		};
+
+		free_fall {
+			sensor-type = <0x04>;
+			is-virtual-sensor;
+		};
+	};
+};
+
+#include "sm8250-realme-rmx3371-ov.dtsi"
+#include "sm8250-realme-rmx3371-voice.dtsi"

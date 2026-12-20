@@ -1,0 +1,108 @@
+#define TEST_OV64B
+#define TEST_OV02B
+#ifdef TEST_OV64B
+&cam_mclk0_default {
+	drive-strength = <6>;
+};
+
+&tlmm {
+	cam_main_reset: cam-main-reset-state {
+		pins = "gpio90";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&cci0_i2c0 {
+	camera@36 {
+		compatible = "qtech,rmx3371-ov64b";
+		reg = <0x36>;
+		clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clock-rates = <24000000>;
+		reset-gpios = <&tlmm 90 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_mclk0_default &cam_main_reset>;
+		pinctrl-names = "default";
+		avdd-supply = <&vreg_l3p_2p8>;
+		afvdd-supply = <&vreg_l9c_2p8>;
+		lens-focus = <&ov64b_vcm>;
+		dvdd-supply = <&vreg_l2p_1p1>;
+		dovdd-supply = <&vreg_l15a_1p8>;
+		orientation = <1>;
+		rotation = <90>;
+		port {
+			ov64_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <849600000>;
+				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
+	};
+};
+
+&camss {
+	ports {
+		port@2 {
+			csiphy2_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				remote-endpoint = <&ov64_ep>;
+			};
+		};
+	};
+};
+#endif
+
+#ifdef TEST_OV02B
+&cam_mclk3_default {
+	drive-strength = <6>;
+};
+
+&tlmm {
+	cam_macro_reset: cam-macro-reset-state {
+		pins = "gpio130";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&cci1_i2c0 {
+	camera@3d {
+		compatible = "shine,rmx3371-ov02b10";
+		reg = <0x3d>;
+		clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clock-rates = <24000000>;
+		reset-gpios = <&tlmm 130 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_mclk3_default &cam_macro_reset>;
+		pinctrl-names = "default";
+		dovdd-supply = <&vreg_l15a_1p8>;
+		avdd-supply = <&vreg_l4p_2p8>;
+		orientation = <1>;
+		rotation = <270>;
+		port {
+			ov02_ep: endpoint {
+				data-lanes = <1>;
+				link-frequencies = /bits/ 64 <330000000>;
+				remote-endpoint = <&csiphy3_ep>;
+			};
+		};
+	};
+};
+
+&camss {
+	ports {
+		port@3 {
+			csiphy3_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				remote-endpoint = <&ov02_ep>;
+			};
+		};
+	};
+};
+#endif

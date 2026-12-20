@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * RMX3371 circuit-switched voice: ADSP APR MVM/CVS/CVP services, the voice
+ * mailbox carve-out and the CS-Voice DAI link used by the q6voice drivers.
+ * APR topology adapted from Timo's SM8250 patch 0119; mailbox size and
+ * alignment from the Realme 21733 kona.dtsi; SMMU context matches q6asmdai.
+ */
+#include <dt-bindings/sound/qcom,q6voice.h>
+/ {
+    reserved-memory {
+        voice_mailbox_mem: voice-mailbox {
+            size = <0 0x20000>;
+            alignment = <0 0x400000>;
+            alloc-ranges = <0 0 0 0xffffffff>;
+            no-map;
+        };
+    };
+};
+
+&adsp {
+    glink-edge {
+        apr {
+            q6mvm: service@9 {
+                compatible = "qcom,q6mvm";
+                reg = <APR_SVC_ADSP_MVM>;
+                qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
+                q6voicedai: dais {
+                    compatible = "qcom,q6voice-dais";
+                    #sound-dai-cells = <1>;
+                    iommus = <&apps_smmu 0x1801 0>;
+                    memory-region = <&voice_mailbox_mem>;
+                };
+            };
+            q6cvs: service@a {
+                compatible = "qcom,q6cvs";
+                reg = <APR_SVC_ADSP_CVS>;
+                qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
+            };
+            q6cvp: service@b {
+                compatible = "qcom,q6cvp";
+                reg = <APR_SVC_ADSP_CVP>;
+                qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
+            };
+        };
+    };
+};
+
+&sound {
+    cs-voice-dai-link {
+        link-name = "CS-Voice";
+        cpu {
+            sound-dai = <&q6voicedai CS_VOICE>;
+        };
+    };
+};
