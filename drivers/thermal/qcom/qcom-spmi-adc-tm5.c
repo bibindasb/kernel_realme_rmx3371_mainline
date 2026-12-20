@@ -365,12 +365,13 @@ static int adc_tm5_get_temp(struct thermal_zone_device *tz, int *temp)
 	if (!channel || !channel->iio)
 		return -EINVAL;
 
+	/*
+	 * iio_read_channel_processed() returns 0 on success since the IIO core switched to
+	 * iio_multiply_value() (it used to return IIO_VAL_INT); only a negative value is an error.
+	 */
 	ret = iio_read_channel_processed(channel->iio, temp);
 	if (ret < 0)
 		return ret;
-
-	if (ret != IIO_VAL_INT)
-		return -EINVAL;
 
 	return 0;
 }

@@ -311,6 +311,9 @@ void thermal_governor_update_tz(struct thermal_zone_device *tz,
 	tz->governor->update_tz(tz, reason);
 }
 
+static bool thermal_diag_nohalt;
+core_param(thermal_diag_nohalt, thermal_diag_nohalt, bool, 0644);
+
 static void thermal_zone_device_halt(struct thermal_zone_device *tz,
 				     enum hw_protection_action action)
 {
@@ -321,7 +324,16 @@ static void thermal_zone_device_halt(struct thermal_zone_device *tz,
 	int poweroff_delay_ms = CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS;
 	const char *msg = "Temperature too high";
 
-	dev_emerg(&tz->device, "%s: critical temperature reached\n", tz->type);
+	/* RMX3371 bring-up: thermal_diag_nohalt=1 only logs (find bogus zones) */
+	if (thermal_diag_nohalt) {
+		dev_emerg_ratelimited(&tz->device,
+			"%s: critical temperature reached (%d mC), thermal_diag_nohalt: not halting\n",
+			tz->type, tz->temperature);
+		return;
+	}
+
+	dev_emerg(&tz->device, "%s: critical temperature reached (%d mC)\n",
+		  tz->type, tz->temperature);
 
 	__hw_protection_trigger(msg, poweroff_delay_ms, action);
 }
