@@ -831,6 +831,18 @@ config DRM_PANEL_RONBO_RB070D30
 	  Say Y here if you want to enable support for Ronbo Electronics
 	  RB070D30 1024x600 DSI panel.
 
+config DRM_PANEL_SAMSUNG_AMS662ZS01
+	tristate "Samsung AMS662ZS01 DSI cmd mode panel (realme GT Neo 3T)"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DSC_HELPER
+	select DRM_DISPLAY_HELPER
+	help
+	  Say Y here if you want to enable support for the Samsung AMS662ZS01
+	  6.62" 1080x2400 AMOLED DSC command mode panel found in the
+	  realme GT Neo 3T.
+
 config DRM_PANEL_SAMSUNG_AMS678UW01
 	tristate "Samsung AMS678UW01 DSI cmd mode panel (OnePlus 8 Pro)"
 	depends on OF
