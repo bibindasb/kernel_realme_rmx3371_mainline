@@ -134,6 +134,15 @@ config SND_SOC_QDSP6_USB
       with the SoC USB framework to initialize a session
       with active USB SND devices.
 
+config SND_SOC_QDSP6_VOICE
+	tristate "QDSP6 circuit-switched voice (MVM/CVS/CVP) support"
+	depends on SND_SOC_QDSP6
+	depends on QCOM_APR
+	help
+	  APR clients for the ADSP voice services (MVM, CVS, CVP) and the
+	  CS-Voice DAI. Used on SM8250 phones where modem voice is routed
+	  through the ADSP (e.g. realme GT Neo 3T / RMX3371).
+
 config SND_SOC_QDSP6
 	tristate "SoC ALSA audio driver for QDSP6"
 	depends on QCOM_APR
