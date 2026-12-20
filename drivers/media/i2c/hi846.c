@@ -1027,6 +1027,25 @@ static const struct hi846_reg mode_1632x1224_mipi_4lane[] = {
 	{HI846_REG_TG_ENABLE,			0x0100},
 };
 
+/*
+ * The four-lane init sequence already sets up the full 3264x2448
+ * window, 3800 clocks per line and 2526 lines. Keep that geometry.
+ * Use the 19.2 MHz input PLL settings and 720 Mbit/s per lane.
+ */
+static const struct hi846_reg mode_3264x2448_config[] = {
+	{HI846_REG_UNKNOWN_021C,	0x0001},
+	{HI846_REG_ISP_EN_H,		0x014a},
+	{0x0710,			0x09b0},
+};
+
+static const struct hi846_reg mode_3264x2448_mipi_4lane[] = {
+	{HI846_REG_UNKNOWN_0958,	0xee80},
+	{HI846_REG_PLL_CFG_RAMP1_H,	0x0396},
+	{HI846_REG_PLL_CFG_MIPI1_H,	0x0396},
+	{HI846_REG_PLL_CFG_MIPI2_H,	0x4124},
+	{HI846_REG_TG_ENABLE,		0x0100},
+};
+
 static const char * const hi846_test_pattern_menu[] = {
 	"Disabled",
 	"Solid Colour",
@@ -1042,9 +1061,11 @@ static const char * const hi846_test_pattern_menu[] = {
 
 #define FREQ_INDEX_640	0
 #define FREQ_INDEX_1280	1
+#define FREQ_INDEX_3264	2
 static const s64 hi846_link_freqs[] = {
 	[FREQ_INDEX_640] = 80000000,
 	[FREQ_INDEX_1280] = 200000000,
+	[FREQ_INDEX_3264] = 360000000,
 };
 
 static const struct hi846_reg_list hi846_init_regs_list_2lane = {
@@ -1134,7 +1155,27 @@ static const struct hi846_mode supported_modes[] = {
 			.width = 1632 * 2,
 			.height = 1224 * 2,
 		},
-	}
+	},
+	{
+		.width = 3264,
+		.height = 2448,
+		.link_freq_index = FREQ_INDEX_3264,
+		.fps = 30,
+		.frame_len = 2526,
+		.llp = HI846_LINE_LENGTH,
+		.reg_list_config = {
+			.num_of_regs = ARRAY_SIZE(mode_3264x2448_config),
+			.regs = mode_3264x2448_config,
+		},
+		.reg_list_4lane = {
+			.num_of_regs = ARRAY_SIZE(mode_3264x2448_mipi_4lane),
+			.regs = mode_3264x2448_mipi_4lane,
+		},
+		.crop = {
+			.width = 3264,
+			.height = 2448,
+		},
+	},
 };
 
 struct hi846_datafmt {
@@ -1160,6 +1201,7 @@ struct hi846 {
 	struct media_pad pad;
 	struct v4l2_ctrl_handler ctrl_handler;
 	u8 nr_lanes;
+	bool use_19m2;
 
 	struct v4l2_ctrl *link_freq;
 	struct v4l2_ctrl *pixel_rate;
@@ -1356,7 +1398,13 @@ static int hi846_set_ctrl(struct v4l2_ctrl *ctrl)
 	ret = pm_runtime_get_if_in_use(&client->dev);
 	if (!ret || ret == -EAGAIN)
 		return 0;
+	if (ret < 0)
+		return ret;
 
+	/* The positive PM reference result is not a register write error.
+	 * hi846_write_reg_16() only changes the accumulator on failure.
+	 */
+	ret = 0;
 	switch (ctrl->id) {
 	case V4L2_CID_ANALOGUE_GAIN:
 		ret = hi846_write_reg(hi846, HI846_REG_ANALOG_GAIN, ctrl->val);
@@ -1428,9 +1476,12 @@ static int hi846_init_controls(struct hi846 *hi846)
 		v4l2_ctrl_new_int_menu(ctrl_hdlr, &hi846_ctrl_ops,
 				       V4L2_CID_LINK_FREQ,
 				       ARRAY_SIZE(hi846_link_freqs) - 1,
-				       0, hi846_link_freqs);
-	if (hi846->link_freq)
+				       hi846_get_link_freq_index(hi846), hi846_link_freqs);
+	if (hi846->link_freq) {
 		hi846->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+		hi846->link_freq->menu_skip_mask = hi846->use_19m2 ?
+			GENMASK(FREQ_INDEX_1280, 0) : BIT(FREQ_INDEX_3264);
+	}
 
 	hi846->pixel_rate =
 		v4l2_ctrl_new_std(ctrl_hdlr, &hi846_ctrl_ops,
@@ -1501,13 +1552,13 @@ static int hi846_set_video_mode(struct hi846 *hi846, int fps)
 	u64 frame_length;
 	int ret = 0;
 	int dummy_lines;
-	u64 link_freq = hi846_get_link_freq(hi846);
+	u64 pixel_rate = hi846_calc_pixel_rate(hi846);
 
 	dev_dbg(&client->dev, "%s: link freq: %llu\n", __func__,
 		hi846_get_link_freq(hi846));
 
-	do_div(link_freq, fps);
-	frame_length = link_freq;
+	do_div(pixel_rate, fps);
+	frame_length = pixel_rate;
 	do_div(frame_length, HI846_LINE_LENGTH);
 
 	dummy_lines = (frame_length > hi846->cur_mode->frame_len) ?
@@ -1557,11 +1608,15 @@ static int hi846_start_streaming(struct hi846 *hi846)
 		return ret;
 	}
 
-	hi846_set_video_mode(hi846, hi846->cur_mode->fps);
-
-	ret = __v4l2_ctrl_handler_setup(hi846->sd.ctrl_handler);
+	ret = hi846_set_video_mode(hi846, hi846->cur_mode->fps);
 	if (ret)
 		return ret;
+
+	ret = __v4l2_ctrl_handler_setup(hi846->sd.ctrl_handler);
+	if (ret) {
+		dev_err(&client->dev, "failed to apply controls: %d\n", ret);
+		return ret;
+	}
 
 	/*
 	 * Reading 0x0034 is purely done for debugging reasons: It is not
@@ -1583,6 +1638,10 @@ static int hi846_start_streaming(struct hi846 *hi846)
 		dev_err(&client->dev, "failed to start stream");
 		return ret;
 	}
+
+	if (hi846->use_19m2 &&
+	    !hi846_read_reg(hi846, HI846_REG_MODE_SELECT, &val))
+		dev_info(&client->dev, "stream enabled, mode select 0x%02x\n", val);
 
 	hi846->streaming = 1;
 
@@ -1643,11 +1702,19 @@ static int hi846_power_on(struct hi846 *hi846)
 	if (hi846->shutdown_gpio)
 		gpiod_set_value_cansleep(hi846->shutdown_gpio, 0);
 
-	/* 30us = 2400 cycles at 80Mhz */
-	usleep_range(30, 60);
+	/* The four-lane 19.2 MHz module needs MCLK to settle before reset
+	 * release, then a delay before the first CCI transfer on each start.
+	 */
+	if (hi846->use_19m2)
+		usleep_range(4000, 5000);
+	else
+		usleep_range(30, 60);
 	if (hi846->rst_gpio)
 		gpiod_set_value_cansleep(hi846->rst_gpio, 0);
-	usleep_range(30, 60);
+	if (hi846->use_19m2)
+		usleep_range(6000, 7000);
+	else
+		usleep_range(30, 60);
 
 	return 0;
 
@@ -1661,6 +1728,9 @@ static int hi846_power_off(struct hi846 *hi846)
 {
 	if (hi846->rst_gpio)
 		gpiod_set_value_cansleep(hi846->rst_gpio, 1);
+
+	if (hi846->use_19m2 && hi846->rst_gpio)
+		usleep_range(1000, 2000);
 
 	if (hi846->shutdown_gpio)
 		gpiod_set_value_cansleep(hi846->shutdown_gpio, 1);
@@ -1687,6 +1757,41 @@ static int __maybe_unused hi846_resume(struct device *dev)
 	return hi846_power_on(hi846);
 }
 
+/*
+ * The VGA mode only has a two-lane register sequence. Use the same
+ * filter at probe, during enumeration and when negotiating formats.
+ */
+static bool hi846_mode_supported(const void *entry, size_t index,
+				 const void *context)
+{
+	const struct hi846_mode *mode = entry;
+	const struct hi846 *hi846 = context;
+
+	if (hi846->use_19m2 != (mode->link_freq_index == FREQ_INDEX_3264))
+		return false;
+
+	if (hi846->nr_lanes == 2)
+		return mode->reg_list_2lane.num_of_regs;
+
+	return mode->reg_list_4lane.num_of_regs;
+}
+
+static const struct hi846_mode *hi846_mode_by_index(struct hi846 *hi846,
+						    unsigned int index)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(supported_modes); i++) {
+		if (!hi846_mode_supported(&supported_modes[i], i, hi846))
+			continue;
+		if (!index)
+			return &supported_modes[i];
+		index--;
+	}
+
+	return NULL;
+}
+
 static int hi846_set_format(struct v4l2_subdev *sd,
 			    struct v4l2_subdev_state *sd_state,
 			    struct v4l2_subdev_format *format)
@@ -1695,32 +1800,30 @@ static int hi846_set_format(struct v4l2_subdev *sd,
 	struct v4l2_mbus_framefmt *mf = &format->format;
 	struct i2c_client *client = v4l2_get_subdevdata(sd);
 	const struct hi846_datafmt *fmt = hi846_find_datafmt(mf->code);
+	const struct hi846_mode *mode;
 	u32 tgt_fps;
 	s32 vblank_def, h_blank;
 
-	if (!fmt) {
-		mf->code = hi846_colour_fmts[0].code;
-		mf->colorspace = hi846_colour_fmts[0].colorspace;
+	if (!fmt)
 		fmt = &hi846_colour_fmts[0];
-	}
+
+	mode = v4l2_find_nearest_size_conditional(supported_modes,
+						  ARRAY_SIZE(supported_modes),
+						  width, height,
+						  mf->width, mf->height,
+						  hi846_mode_supported, hi846);
+	if (!mode)
+		return -EINVAL;
+
+	mf->width = mode->width;
+	mf->height = mode->height;
+	mf->code = fmt->code;
+	mf->colorspace = fmt->colorspace;
+	mf->field = V4L2_FIELD_NONE;
 
 	if (format->which == V4L2_SUBDEV_FORMAT_TRY) {
 		*v4l2_subdev_state_get_format(sd_state, format->pad) = *mf;
 		return 0;
-	}
-
-	if (hi846->nr_lanes == 2) {
-		if (!hi846->cur_mode->reg_list_2lane.num_of_regs) {
-			dev_err(&client->dev,
-				"this mode is not supported for 2 lanes\n");
-			return -EINVAL;
-		}
-	} else {
-		if (!hi846->cur_mode->reg_list_4lane.num_of_regs) {
-			dev_err(&client->dev,
-				"this mode is not supported for 4 lanes\n");
-			return -EINVAL;
-		}
 	}
 
 	mutex_lock(&hi846->mutex);
@@ -1732,20 +1835,12 @@ static int hi846_set_format(struct v4l2_subdev *sd,
 
 	hi846->fmt = fmt;
 
-	hi846->cur_mode =
-		v4l2_find_nearest_size(supported_modes,
-				       ARRAY_SIZE(supported_modes),
-				       width, height, mf->width, mf->height);
+	hi846->cur_mode = mode;
 	dev_dbg(&client->dev, "%s: found mode: %dx%d\n", __func__,
 		hi846->cur_mode->width, hi846->cur_mode->height);
 
 	tgt_fps = hi846->cur_mode->fps;
 	dev_dbg(&client->dev, "%s: target fps: %d\n", __func__, tgt_fps);
-
-	mf->width = hi846->cur_mode->width;
-	mf->height = hi846->cur_mode->height;
-	mf->code = HI846_MEDIA_BUS_FORMAT;
-	mf->field = V4L2_FIELD_NONE;
 
 	__v4l2_ctrl_s_ctrl(hi846->link_freq, hi846_get_link_freq_index(hi846));
 	__v4l2_ctrl_s_ctrl_int64(hi846->pixel_rate,
@@ -1819,8 +1914,10 @@ static int hi846_enum_frame_size(struct v4l2_subdev *sd,
 				 struct v4l2_subdev_frame_size_enum *fse)
 {
 	struct i2c_client *client = v4l2_get_subdevdata(sd);
+	const struct hi846_mode *mode;
 
-	if (fse->pad || fse->index >= ARRAY_SIZE(supported_modes))
+	mode = hi846_mode_by_index(to_hi846(sd), fse->index);
+	if (fse->pad || !mode)
 		return -EINVAL;
 
 	if (fse->code != HI846_MEDIA_BUS_FORMAT) {
@@ -1828,10 +1925,10 @@ static int hi846_enum_frame_size(struct v4l2_subdev *sd,
 		return -EINVAL;
 	}
 
-	fse->min_width = supported_modes[fse->index].width;
-	fse->max_width = supported_modes[fse->index].width;
-	fse->min_height = supported_modes[fse->index].height;
-	fse->max_height = supported_modes[fse->index].height;
+	fse->min_width = mode->width;
+	fse->max_width = mode->width;
+	fse->min_height = mode->height;
+	fse->max_height = mode->height;
 
 	dev_dbg(&client->dev, "%s: max width: %d max height: %d\n", __func__,
 		fse->max_width, fse->max_height);
@@ -1953,6 +2050,8 @@ static s64 hi846_check_link_freqs(struct hi846 *hi846,
 	int i, j;
 
 	for (i = 0; i < freqs_count; i++) {
+		if (hi846->use_19m2 != (i == FREQ_INDEX_3264))
+			continue;
 		for (j = 0; j < ep->nr_of_link_frequencies; j++)
 			if (freqs[i] == ep->link_frequencies[j])
 				break;
@@ -2002,7 +2101,13 @@ static int hi846_parse_dt(struct hi846 *hi846, struct device *dev)
 		goto check_hwcfg_error;
 	}
 
-	/* Check that link frequences for all the modes are in device tree */
+	/* Select the four-lane 19.2 MHz profile only when explicitly wired. */
+	hi846->use_19m2 = hi846->nr_lanes == 4 &&
+		clk_get_rate(hi846->clock) == 19200000 &&
+		bus_cfg.nr_of_link_frequencies == 1 &&
+		bus_cfg.link_frequencies[0] == hi846_link_freqs[FREQ_INDEX_3264];
+
+	/* Check link frequencies for the selected profile. */
 	fq = hi846_check_link_freqs(hi846, &bus_cfg);
 	if (fq) {
 		dev_err(dev, "Link frequency of %lld is not supported\n", fq);
@@ -2045,6 +2150,12 @@ static int hi846_probe(struct i2c_client *client)
 	if (!hi846)
 		return -ENOMEM;
 
+	hi846->clock = devm_v4l2_sensor_clk_get(&client->dev, NULL);
+	if (IS_ERR(hi846->clock))
+		return dev_err_probe(&client->dev, PTR_ERR(hi846->clock),
+				     "failed to get clock: %pe\n",
+				     hi846->clock);
+
 	ret = hi846_parse_dt(hi846, &client->dev);
 	if (ret) {
 		dev_err(&client->dev, "failed to check HW configuration: %d",
@@ -2052,14 +2163,10 @@ static int hi846_probe(struct i2c_client *client)
 		return ret;
 	}
 
-	hi846->clock = devm_v4l2_sensor_clk_get(&client->dev, NULL);
-	if (IS_ERR(hi846->clock))
-		return dev_err_probe(&client->dev, PTR_ERR(hi846->clock),
-				     "failed to get clock: %pe\n",
-				     hi846->clock);
-
 	mclk_freq = clk_get_rate(hi846->clock);
-	if (mclk_freq != 25000000)
+	if (hi846->use_19m2)
+		dev_info(&client->dev, "19.2 MHz input, 360 MHz link, full resolution\n");
+	else if (mclk_freq != 25000000)
 		dev_warn(&client->dev,
 			 "External clock freq should be 25000000, not %u.\n",
 			 mclk_freq);
@@ -2085,7 +2192,11 @@ static int hi846_probe(struct i2c_client *client)
 	if (ret)
 		goto err_power_off;
 
-	hi846->cur_mode = &supported_modes[0];
+	hi846->cur_mode = hi846_mode_by_index(hi846, 0);
+	if (!hi846->cur_mode) {
+		ret = -EINVAL;
+		goto err_power_off;
+	}
 
 	ret = hi846_init_controls(hi846);
 	if (ret) {
