@@ -1514,6 +1514,15 @@ config NETFILTER_XT_MATCH_QUOTA
 	  If you want to compile it as a module, say M here and read
 	  <file:Documentation/kbuild/modules.rst>.  If unsure, say `N'.
 
+config NETFILTER_XT_MATCH_QUOTA2
+	tristate '"quota2" Android named network quota support'
+	depends on NETFILTER_ADVANCED && PROC_FS
+	help
+	  Android netd uses revision 3 named quotas shared by IPv4 and IPv6.
+	  The counters are exposed in /proc/net/xt_quota and quota alerts
+	  use NETLINK_NFLOG group 1 in the initial network namespace.
+	  If unsure, say N.
+
 config NETFILTER_XT_MATCH_RATEEST
 	tristate '"rateest" match support'
 	depends on NETFILTER_ADVANCED

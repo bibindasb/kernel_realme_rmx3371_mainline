@@ -28,6 +28,8 @@
 #include <linux/kobject.h>
 #include <linux/workqueue.h>
 #include <linux/sysfs.h>
+#include <net/inet_sock.h>
+#include <net/sock.h>
 
 struct idletimer_tg {
 	struct list_head entry;
@@ -40,6 +42,11 @@ struct idletimer_tg {
 
 	unsigned int refcnt;
 	u8 timer_type;
+	bool notify_android;
+	bool active;
+	spinlock_t event_lock;
+	u64 event_ns;
+	kuid_t uid;
 };
 
 static LIST_HEAD(idletimer_tg_list);
@@ -90,12 +97,60 @@ static ssize_t idletimer_tg_show(struct device *dev,
 	return sysfs_emit(buf, "0\n");
 }
 
+/* Android netd listens for KOBJ_CHANGE on the xt_idletimer device. */
+static void idletimer_notify_android(struct idletimer_tg *timer)
+{
+	char label[MAX_IDLETIMER_LABEL_SIZE + sizeof("INTERFACE=")];
+	char time[sizeof("TIME_NS=") + 20];
+	char uid[sizeof("UID=") + 10];
+	char *env[] = { label, NULL, time, NULL, NULL };
+	bool active;
+	u64 event_ns;
+	kuid_t owner;
+
+	spin_lock_bh(&timer->event_lock);
+	active = timer->active;
+	event_ns = timer->event_ns;
+	owner = timer->uid;
+	spin_unlock_bh(&timer->event_lock);
+
+	snprintf(label, sizeof(label), "INTERFACE=%s", timer->attr.attr.name);
+	env[1] = active ? "STATE=active" : "STATE=idle";
+	snprintf(time, sizeof(time), "TIME_NS=%llu", event_ns);
+	if (active && uid_valid(owner)) {
+		snprintf(uid, sizeof(uid), "UID=%u", from_kuid(&init_user_ns, owner));
+		env[3] = uid;
+	}
+	kobject_uevent_env(idletimer_tg_kobj, KOBJ_CHANGE, env);
+}
+
 static void idletimer_tg_work(struct work_struct *work)
 {
 	struct idletimer_tg *timer = container_of(work, struct idletimer_tg,
 						  work);
 
+	if (timer->notify_android)
+		idletimer_notify_android(timer);
 	sysfs_notify(idletimer_tg_kobj, NULL, timer->attr.attr.name);
+}
+
+/* Serialize packet rearming with expiry. An old callback must not mark
+ * a timer idle once the next packet has already rearmed it.
+ */
+static void idletimer_android_rearm(struct idletimer_tg *timer,
+				    unsigned int timeout, struct sk_buff *skb)
+{
+	spin_lock_bh(&timer->event_lock);
+	mod_timer(&timer->timer, jiffies + secs_to_jiffies(timeout));
+	if (!timer->active) {
+		struct sock *sk = skb ? skb_to_full_sk(skb) : NULL;
+
+		timer->uid = sk && sk_fullsock(sk) ? sk_uid(sk) : INVALID_UID;
+		timer->event_ns = ktime_get_boottime_ns();
+		timer->active = true;
+		schedule_work(&timer->work);
+	}
+	spin_unlock_bh(&timer->event_lock);
 }
 
 static void idletimer_tg_expired(struct timer_list *t)
@@ -104,6 +159,16 @@ static void idletimer_tg_expired(struct timer_list *t)
 
 	pr_debug("timer %s expired\n", timer->attr.attr.name);
 
+	if (timer->notify_android) {
+		spin_lock_bh(&timer->event_lock);
+		if (!timer_pending(t) && timer->active) {
+			timer->active = false;
+			timer->event_ns = ktime_get_boottime_ns();
+			schedule_work(&timer->work);
+		}
+		spin_unlock_bh(&timer->event_lock);
+		return;
+	}
 	schedule_work(&timer->work);
 }
 
@@ -230,6 +295,10 @@ static int idletimer_tg_create_v1(struct idletimer_tg_info_v1 *info)
 	list_add(&info->timer->entry, &idletimer_tg_list);
 	pr_debug("timer type value is %u", info->timer_type);
 	info->timer->timer_type = info->timer_type;
+	info->timer->notify_android = !!info->send_nl_msg;
+	spin_lock_init(&info->timer->event_lock);
+	info->timer->uid = INVALID_UID;
+	info->timer->active = true;
 	info->timer->refcnt = 1;
 
 	INIT_WORK(&info->timer->work, idletimer_tg_work);
@@ -283,7 +352,9 @@ static unsigned int idletimer_tg_target_v1(struct sk_buff *skb,
 	pr_debug("resetting timer %s, timeout period %u\n",
 		 info->label, info->timeout);
 
-	if (info->timer->timer_type & XT_IDLETIMER_ALARM) {
+	if (info->timer->notify_android) {
+		idletimer_android_rearm(info->timer, info->timeout, skb);
+	} else if (info->timer->timer_type & XT_IDLETIMER_ALARM) {
 		idletimer_start_alarm_sec(info->timer, info->timeout);
 	} else {
 		mod_timer(&info->timer->timer,
@@ -330,7 +401,8 @@ static int idletimer_tg_checkentry(const struct xt_tgchk_param *par)
 
 	info->timer = __idletimer_tg_find_by_label(info->label);
 	if (info->timer) {
-		if (info->timer->timer_type & XT_IDLETIMER_ALARM) {
+		if (info->timer->notify_android ||
+		    (info->timer->timer_type & XT_IDLETIMER_ALARM)) {
 			pr_debug("Adding/Replacing rule with same label and different timer type is not allowed\n");
 			mutex_unlock(&list_mutex);
 			return -EINVAL;
@@ -362,7 +434,9 @@ static int idletimer_tg_checkentry_v1(const struct xt_tgchk_param *par)
 
 	pr_debug("checkentry targinfo%s\n", info->label);
 
-	if (info->send_nl_msg)
+	if (info->send_nl_msg &&
+	    (info->send_nl_msg != 1 || info->timer_type ||
+	     !net_eq(par->net, &init_net)))
 		return -EOPNOTSUPP;
 
 	ret = idletimer_tg_helper((struct idletimer_tg_info *)info);
@@ -381,14 +455,17 @@ static int idletimer_tg_checkentry_v1(const struct xt_tgchk_param *par)
 
 	info->timer = __idletimer_tg_find_by_label(info->label);
 	if (info->timer) {
-		if (info->timer->timer_type != info->timer_type) {
+		if (info->timer->timer_type != info->timer_type ||
+		    info->timer->notify_android != !!info->send_nl_msg) {
 			pr_debug("Adding/Replacing rule with same label and different timer type is not allowed\n");
 			mutex_unlock(&list_mutex);
 			return -EINVAL;
 		}
 
 		info->timer->refcnt++;
-		if (info->timer_type & XT_IDLETIMER_ALARM) {
+		if (info->timer->notify_android) {
+			idletimer_android_rearm(info->timer, info->timeout, NULL);
+		} else if (info->timer_type & XT_IDLETIMER_ALARM) {
 			/* calculate remaining expiry time */
 			ktime_t tout = alarm_expires_remaining(&info->timer->alarm);
 			struct timespec64 ktimespec = ktime_to_timespec64(tout);
