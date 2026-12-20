@@ -48,7 +48,9 @@ properties:
           - focaltech,ft8716
           - focaltech,ft8719
       - items:
-          - const: focaltech,ft3519
+          - enum:
+              - focaltech,ft3519
+              - focaltech,ft3658u
           - const: focaltech,ft3518
 
   reg:
